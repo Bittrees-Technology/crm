@@ -178,6 +178,11 @@ import {
   type WorkflowPostapprovalConsentInput,
 } from "../staging/workflow-postapproval-consent-issuer";
 import { createPrivateWorkflowNoteIssuerHost } from "../staging/workflow-note-issuer-private-host";
+import {
+  createPrivateWorkflowNoteIssuerIngress,
+  CRM_NOTE_INGRESS,
+  type ReviewedCrmNoteIngress,
+} from "../staging/workflow-note-issuer-private-ingress";
 
 test("postapproval consent holds on stale or changed committed readback and original authority, without mutating CRM", async (t) => {
   t.mock.method(globalThis, "fetch", () =>
@@ -313,6 +318,7 @@ test("postapproval consent holds on stale or changed committed readback and orig
         headers: {
           authorization: "Bearer " + f.bearer,
           "x-bittrees-roles-decision": decision,
+          "content-type": "application/json",
         },
         body: JSON.stringify({ ...body, ...change }),
       }),
@@ -412,8 +418,14 @@ test("postapproval consent holds on stale or changed committed readback and orig
     decisionMode = "normal",
     repeated = randomUUID(),
     cancelled = false;
-  const issuerSource = createPrivateWorkflowNoteIssuerHost({
+  let identitySwap = false;
+  const issuerCustody: ReviewedCrmNoteIngress = {
     env: f.env,
+    authenticatePrivatePeer: async ({ phase }) => {
+      return (phase === "paused") !== identitySwap
+        ? "workflow-note-approval"
+        : "mcp-note-delayed-pickup";
+    },
     pin: {
       binding: f.binding,
       originalRunId: body.originalRunId,
@@ -541,7 +553,9 @@ test("postapproval consent holds on stale or changed committed readback and orig
         return response;
       },
     },
-  });
+  };
+  const issuerSource = createPrivateWorkflowNoteIssuerHost(issuerCustody);
+  const ingress = createPrivateWorkflowNoteIssuerIngress(issuerCustody);
   assert.equal(
     (await call({}, decisionHeader(), issuerSource.committed)).status,
     404,
@@ -628,6 +642,143 @@ test("postapproval consent holds on stale or changed committed readback and orig
     403,
   );
   assert.equal(outbound.length, sent);
+  assert.equal(await snapshot(), initial);
+
+  const stagedIngressStart = outbound.length;
+  const origin = "https://crm.bittrees.org";
+  const pausedUrl = origin + CRM_NOTE_INGRESS.paused;
+  const committedUrl = origin + CRM_NOTE_INGRESS.committed;
+  assert.equal(
+    (await call({}, decisionHeader(), ingress.committed, committedUrl)).status,
+    200,
+  );
+  assert.equal(
+    (
+      await call(
+        { purpose: undefined },
+        decisionHeader({ parametersDigest: assignmentDigest(pausedParams) }),
+        ingress.paused,
+        pausedUrl,
+      )
+    ).status,
+    200,
+  );
+  assert.equal(outbound.length, stagedIngressStart + 4);
+  const noMoreTransport = outbound.length;
+  const ordinaryTaskProof = decisionHeader({
+    parametersDigest: assignmentDigest({
+      tool: "workflow_crm_task",
+      arguments: {
+        connectionId: body.connectionId,
+        workflowId: body.assignment.workflowId,
+        assignmentDigest: assignmentDigest(body.assignment),
+      },
+    }),
+  });
+  assert.equal(
+    (await call({}, ordinaryTaskProof, ingress.committed, committedUrl)).status,
+    403,
+  );
+  assert.equal(
+    (await call({}, decisionHeader(), ingress.committed, pausedUrl)).status,
+    403,
+  );
+  assert.equal(
+    (
+      await call(
+        {},
+        decisionHeader(),
+        ingress.committed,
+        committedUrl + "?jobId=1",
+      )
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await call(
+        {},
+        decisionHeader(),
+        ingress.committed,
+        committedUrl.replace("crm.bittrees.org", "fixture.invalid"),
+      )
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await call(
+        { assignment: { ...body.assignment, taskId: randomUUID() } },
+        decisionHeader(),
+        ingress.committed,
+        committedUrl,
+      )
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await call(
+        { purpose: undefined },
+        decisionHeader(),
+        ingress.paused,
+        pausedUrl,
+      )
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await call(
+        {},
+        decisionHeader({ parametersDigest: assignmentDigest(pausedParams) }),
+        ingress.committed,
+        committedUrl,
+      )
+    ).status,
+    403,
+  );
+  identitySwap = true;
+  assert.equal(
+    (await call({}, decisionHeader(), ingress.committed, committedUrl)).status,
+    403,
+  );
+  assert.equal(
+    (
+      await call(
+        { purpose: undefined },
+        decisionHeader({ parametersDigest: assignmentDigest(pausedParams) }),
+        ingress.paused,
+        pausedUrl,
+      )
+    ).status,
+    403,
+  );
+  identitySwap = false;
+  for (const headers of [
+    { cookie: "session=x" },
+    { origin: origin },
+    { "sec-fetch-site": "same-origin" },
+  ] as Record<string, string>[]) {
+    assert.equal(
+      (
+        await ingress.committed(
+          new Request(committedUrl, {
+            method: "POST",
+            body: JSON.stringify(body),
+            headers: {
+              authorization: "Bearer " + f.bearer,
+              "x-bittrees-roles-decision": decisionHeader(),
+              "content-type": "application/json",
+              ...headers,
+            },
+          }),
+        )
+      ).status,
+      403,
+    );
+  }
+  assert.equal(outbound.length, noMoreTransport);
   assert.equal(await snapshot(), initial);
 
   const beforeDenied = reads;
