@@ -1,3 +1,4 @@
+import { readBoundedNoteConsentBody } from "./workflow-note-consent-body";
 import { createPrivateKey, sign } from "node:crypto";
 import { z } from "zod";
 import { transaction } from "../lib/db";
@@ -41,30 +42,6 @@ const deny = () =>
   Object.assign(Error("Current exact CRM note consent required."), {
     status: 403,
   });
-const maximumBodyBytes = 8000;
-async function boundedBody(request: Request) {
-  const reader = request.body?.getReader();
-  if (!reader) throw deny();
-  const bytes = new Uint8Array(maximumBodyBytes);
-  let length = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value.byteLength > maximumBodyBytes - length) {
-        void reader.cancel().catch(() => undefined);
-        throw deny();
-      }
-      bytes.set(value, length);
-      length += value.byteLength;
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  return new TextDecoder("utf-8", { fatal: true }).decode(
-    bytes.subarray(0, length),
-  );
-}
 export const workflowNoteConsentMessage = (proof: unknown) =>
   "Bittrees CRM Workflows assignment proof v1\n" + canonical(proof);
 
@@ -96,7 +73,9 @@ export function createWorkflowNoteConsentHandler({
         throw deny();
       const auth = request.headers.get("authorization") ?? "";
       if (!/^Bearer [a-f0-9]{64}$/.test(auth)) throw deny();
-      const body = bodySchema.parse(JSON.parse(await boundedBody(request)));
+      const body = bodySchema.parse(
+        JSON.parse(await readBoundedNoteConsentBody(request)),
+      );
       const bytes = env.CRM_WORKFLOW_ASSIGNMENT_BINDINGS_JSON ?? "[]";
       const matches = configuredWorkflowBindings(bytes).filter(
         (b) => b.connectionId === body.connectionId,
