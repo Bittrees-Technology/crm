@@ -11,7 +11,10 @@ import {
   reviewTaskConsents,
 } from "../lib/workflow-task-consent";
 
-import { assignmentDigest } from "../lib/workflow-assignment-transport.mjs";
+import {
+  assignmentDigest,
+  workflowAssignmentAuthority,
+} from "../lib/workflow-assignment-transport.mjs";
 import { decisionMessage } from "../lib/source-handoff/roles-proof.mjs";
 import { hash } from "../lib/auth";
 import { recordSchema } from "../lib/model";
@@ -174,6 +177,7 @@ import {
   type ReadCommittedWorkflowNoteReview,
   type WorkflowPostapprovalConsentInput,
 } from "../staging/workflow-postapproval-consent-issuer";
+import { createPrivateWorkflowNoteIssuerHost } from "../staging/workflow-note-issuer-private-host";
 
 test("postapproval consent holds on stale or changed committed readback and original authority, without mutating CRM", async (t) => {
   t.mock.method(globalThis, "fetch", () =>
@@ -398,6 +402,232 @@ test("postapproval consent holds on stale or changed committed readback and orig
       ),
     );
   }
+  assert.equal(await snapshot(), initial);
+
+  // Exercise the actual issuer and CRM transaction through its independent
+  // fixed Workflow adapter. Only the destination and decision broker are mocks.
+  const privateReadBearer = "independent-crm-workflow-read-credential";
+  const outbound: { url: string; tool: string; requestId: string }[] = [];
+  let responseMode = "normal",
+    decisionMode = "normal",
+    repeated = randomUUID(),
+    cancelled = false;
+  const issuerSource = createPrivateWorkflowNoteIssuerHost({
+    env: f.env,
+    pin: {
+      binding: f.binding,
+      originalRunId: body.originalRunId,
+      originalRunRevision: body.originalRunRevision,
+    },
+    ports: {
+      workflowsReadBearer: privateReadBearer,
+      readDecision: async ({
+        phase,
+        body: scope,
+        parameters,
+        deadline,
+        signal,
+      }) => {
+        assert.equal(scope.originalRunId, body.originalRunId);
+        assert.ok(deadline > Date.now() && deadline <= Date.now() + 2000);
+        assert.equal(signal.aborted, false);
+        assert.deepEqual(parameters.arguments, {
+          connectionId: body.connectionId,
+          workflowId: body.assignment.workflowId,
+          assignmentDigest: assignmentDigest(body.assignment),
+        });
+        assert.equal(
+          parameters.tool,
+          phase === "paused"
+            ? "workflow_crm_paused_note_readback"
+            : "workflow_crm_task",
+        );
+        return decisionHeader(
+          {
+            parametersDigest: assignmentDigest(
+              decisionMode === "wrong-purpose"
+                ? currentNoteConsentParameters(body)
+                : parameters,
+            ),
+            ...(decisionMode === "replay" ? { requestId: repeated } : {}),
+          },
+          decisionMode === "wrong-policy" ? { policyVersion: 32 } : {},
+        );
+      },
+      requestFromPrivateWorkflows: async (url, init) => {
+        const phase = url.endsWith("/paused") ? "paused" : "committed";
+        const headers = new Headers(init.headers);
+        assert.equal(
+          url,
+          "https://workflow.bittrees.org/api/task-runs/" +
+            body.originalRunId +
+            "/note-review/" +
+            phase,
+        );
+        assert.equal(init.method, "POST");
+        assert.equal(init.redirect, "error");
+        assert.equal(init.credentials, "omit");
+        assert.equal(init.cache, "no-store");
+        assert.equal(
+          headers.get("authorization"),
+          "Bearer " + privateReadBearer,
+        );
+        assert.notEqual(headers.get("authorization"), "Bearer " + f.bearer);
+        assert.deepEqual(
+          [...headers.keys()],
+          ["authorization", "content-type", "x-bittrees-roles-decision"],
+        );
+        const envelope = JSON.parse(
+          Buffer.from(
+            headers.get("x-bittrees-roles-decision")!,
+            "base64url",
+          ).toString("utf8"),
+        );
+        const sourceBody = JSON.parse(init.body as string);
+        assert.equal(sourceBody.originalRunId, body.originalRunId);
+        assert.equal(Object.hasOwn(sourceBody, "purpose"), false);
+        outbound.push({
+          url,
+          tool: phase,
+          requestId: envelope.decision.request.requestId,
+        });
+        if (responseMode === "stall") {
+          await new Promise<never>((_, reject) =>
+            init.signal?.addEventListener(
+              "abort",
+              () => {
+                cancelled = true;
+                reject(new Error("Fixture aborted"));
+              },
+              { once: true },
+            ),
+          );
+        }
+        const expiry = Math.min(envelope.decision.expiresAt, Date.now() + 1000);
+        const response =
+          responseMode === "oversized"
+            ? new Response(JSON.stringify({ padding: "x".repeat(8100) }), {
+                headers: { "content-type": "application/json" },
+              })
+            : Response.json(
+                phase === "paused"
+                  ? {
+                      ...sourceBody,
+                      ownerId: f.owner,
+                      tenant: f.binding.tenant,
+                      workspace: f.workspace,
+                      credentialId: f.binding.credentialId,
+                      runtimeBindingDigest: f.binding.runtimeBindingDigest,
+                      runtimeLeaseId: f.binding.runtimeLeaseId,
+                      operationId: body.assignment.assignmentId,
+                      status: "paused",
+                      revoked: false,
+                      completeTask: false,
+                      expiresAt: expiry,
+                    }
+                  : {
+                      ...reviewed,
+                      readAt: Date.now(),
+                      reviewExpiresAt:
+                        responseMode === "lifetime"
+                          ? envelope.decision.expiresAt + 1
+                          : expiry,
+                    },
+              );
+        Object.defineProperty(response, "url", {
+          value:
+            responseMode === "different-origin" ? "https://other.invalid" : url,
+        });
+        return response;
+      },
+    },
+  });
+  assert.equal(
+    (await call({}, decisionHeader(), issuerSource.committed)).status,
+    404,
+  );
+  assert.equal(outbound.length, 0);
+  f.env.CRM_WORKFLOW_PRIVATE_NOTE_HOST_ENABLED = "1";
+  const current = await call({}, decisionHeader(), issuerSource.committed);
+  assert.equal(current.status, 200, await current.clone().text());
+  assert.equal(current.headers.get("cache-control"), "no-store");
+  assert.equal((await current.json()).proof.completeTask, false);
+  assert.equal(outbound.length, 2);
+  assert.notEqual(outbound[0].requestId, outbound[1].requestId);
+  f.env.CRM_WORKFLOW_NOTE_CONSENT_ENABLED = "1";
+  const pausedParams = workflowAssignmentAuthority(
+    body.assignment,
+    body.connectionId,
+    {
+      kind: "claim",
+      assignmentId: body.assignment.assignmentId,
+      operationId: body.assignment.assignmentId,
+    },
+  ).parameters;
+  const paused = await call(
+    { purpose: undefined },
+    decisionHeader({ parametersDigest: assignmentDigest(pausedParams) }),
+    issuerSource.paused,
+  );
+  assert.equal(paused.status, 200, await paused.clone().text());
+  assert.equal((await paused.json()).proof.kind, "workflow-note-consent");
+  assert.deepEqual(
+    outbound.map((r) => r.tool),
+    ["committed", "committed", "paused", "paused"],
+  );
+  for (const mode of ["wrong-purpose", "wrong-policy"]) {
+    decisionMode = mode;
+    const start: number = outbound.length;
+    assert.equal(
+      (await call({}, decisionHeader(), issuerSource.committed)).status,
+      403,
+    );
+    assert.equal(outbound.length, start);
+  }
+  decisionMode = "replay";
+  const start: number = outbound.length;
+  assert.equal(
+    (await call({}, decisionHeader(), issuerSource.committed)).status,
+    403,
+  );
+  assert.equal(outbound.length, start + 1);
+  decisionMode = "normal";
+  for (const mode of ["oversized", "different-origin", "lifetime", "stall"]) {
+    responseMode = mode;
+    assert.equal(
+      (await call({}, decisionHeader(), issuerSource.committed)).status,
+      403,
+    );
+  }
+  assert.equal(cancelled, true);
+  responseMode = "normal";
+  const sent = outbound.length;
+  assert.equal(
+    (
+      await issuerSource.committed(
+        new Request("https://fixture.invalid/postapproval", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer " + privateReadBearer,
+            "x-bittrees-roles-decision": decisionHeader(),
+          },
+          body: JSON.stringify(body),
+        }),
+      )
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await call(
+        { originalRunId: randomUUID() },
+        decisionHeader(),
+        issuerSource.committed,
+      )
+    ).status,
+    403,
+  );
+  assert.equal(outbound.length, sent);
   assert.equal(await snapshot(), initial);
 
   const beforeDenied = reads;

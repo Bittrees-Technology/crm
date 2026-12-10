@@ -1,4 +1,7 @@
-import { readBoundedNoteConsentBody } from "./workflow-note-consent-body";
+import {
+  readBoundedNoteConsentBody,
+  type WorkflowNoteReadContext,
+} from "./workflow-note-consent-body";
 import { createPrivateKey, sign } from "node:crypto";
 import { z } from "zod";
 import { transaction } from "../lib/db";
@@ -63,6 +66,7 @@ export type WorkflowPostapprovalConsentInput = z.infer<typeof bodySchema>;
 export type CommittedWorkflowNoteReview = z.infer<typeof snapshotSchema>;
 export type ReadCommittedWorkflowNoteReview = (
   request: Omit<WorkflowPostapprovalConsentInput, "purpose">,
+  context: WorkflowNoteReadContext,
 ) => Promise<unknown>;
 const maximumProofAgeMs = 5000;
 
@@ -332,7 +336,12 @@ export function createWorkflowPostapprovalConsentHandler({
       const validateReview = async () => {
         const { purpose, ...readBody } = structuredClone(body);
         const review = snapshotSchema.parse(
-          await readCommittedReview(readBody),
+          await readCommittedReview(readBody, {
+            deadline: until,
+            policyVersion: admission.decision.policyVersion,
+            policyDigest: admission.decision.policyDigest,
+            issuerRequestId: admission.decision.request.requestId,
+          }),
         );
         const now = Date.now();
         if (
