@@ -1,4 +1,7 @@
-import { readBoundedNoteConsentBody } from "./workflow-note-consent-body";
+import {
+  readBoundedNoteConsentBody,
+  type WorkflowNoteReadContext,
+} from "./workflow-note-consent-body";
 import { createPrivateKey, sign } from "node:crypto";
 import { z } from "zod";
 import { transaction } from "../lib/db";
@@ -51,7 +54,10 @@ export function createWorkflowNoteConsentHandler({
 }: {
   // Must independently authenticate the existing Workflows source and fetch
   // the current original paused review. No live adapter ships in this stage.
-  readPausedReview?: (request: z.infer<typeof bodySchema>) => Promise<unknown>;
+  readPausedReview?: (
+    request: z.infer<typeof bodySchema>,
+    context: WorkflowNoteReadContext,
+  ) => Promise<unknown>;
   env?: NodeJS.ProcessEnv;
 } = {}) {
   return async (request: Request): Promise<Response> => {
@@ -116,8 +122,14 @@ export function createWorkflowNoteConsentHandler({
         guard();
       };
       const validateReview = async () => {
+        const { decision } = guard();
         const review = reviewSchema.parse(
-          await readPausedReview(structuredClone(body)),
+          await readPausedReview(structuredClone(body), {
+            deadline: until,
+            policyVersion: decision.policyVersion,
+            policyDigest: decision.policyDigest,
+            issuerRequestId: decision.request.requestId,
+          }),
         );
         if (
           assignmentDigest(

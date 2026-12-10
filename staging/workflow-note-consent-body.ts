@@ -1,3 +1,10 @@
+// Admission ceiling and policy from the CRM issuer's independently signed packet.
+export type WorkflowNoteReadContext = {
+  deadline: number;
+  policyVersion: number;
+  policyDigest: string;
+  issuerRequestId: string;
+};
 const maximumBodyBytes = 8000;
 export async function readBoundedNoteConsentBody(request: Request) {
   const reader = request.body?.getReader();
