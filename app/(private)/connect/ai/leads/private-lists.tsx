@@ -23,7 +23,9 @@ export default function PrivateLists({ onShared }: { onShared: () => void }) {
     [message, setMessage] = useState("");
   const target = targets.find((t) => t.id === workspace);
   async function load() {
-    setLists(await api("leads/drafts"));
+    const nextLists = await api("leads/drafts");
+    setLists(nextLists);
+    return nextLists;
   }
   async function act(fn: () => Promise<void>) {
     setBusy(true);
@@ -38,7 +40,12 @@ export default function PrivateLists({ onShared }: { onShared: () => void }) {
     }
   }
   useEffect(() => {
-    void act(load);
+    void act(async () => {
+      const nextLists = await load();
+      const selected = new URLSearchParams(location.search).get("dataset");
+      if (selected && nextLists.some((list: Draft) => list.id === selected))
+        await open(selected);
+    });
   }, []);
   async function open(id: string) {
     setEntry(null);

@@ -99,6 +99,21 @@ export async function datasetConnect(user: string, raw: unknown) {
     return { token: secret, expiresAt: c.expires_at };
   });
 }
+export async function datasetConnectionStatus(user: string, id: string) {
+  return transaction(async (db) => {
+    const d = await owned(db, user, id);
+    const row = (
+      await db.query(
+        "SELECT expires_at FROM dataset_connections WHERE draft_id=$1 AND user_id=$2",
+        [d.id, user],
+      )
+    ).rows[0];
+    if (!row) return { connected: false, expiresAt: null, expired: false };
+    const expiresAt = new Date(row.expires_at).toISOString();
+    const expired = Date.parse(expiresAt) <= Date.now();
+    return { connected: !expired, expiresAt, expired };
+  });
+}
 async function crmRows(db: PoolClient, user: string, links: any[]) {
   const result = [];
   for (const workspace of new Set<string>(links.map((l) => l.workspace_id))) {
