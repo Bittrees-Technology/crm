@@ -62,8 +62,8 @@ workspace/project/owner IDs must match; a sourceRef projectId, where present,
 must also match. Missing/revoked mappings deny, and changed mappings cannot
 reroute an already registered work ID. Admission scope does not grant execution.
 
-Recognized refs are strict `task`, `index-correction`, `agent-task` and
-`research-contribution` unions from the shared contract. Unknown kinds hold.
+Recognized refs are strict `task`, `index-correction`, `agent-task`,
+`research-contribution` and `news-briefing` unions from the shared contract. Unknown kinds hold.
 Source fields, role/workflow pins, criteria, risk/review mode and priority are
 required. External-write, financial and governance work requires human review.
 CRM accepts only initial open/assigned status, empty evidence and pending review
@@ -128,3 +128,23 @@ while later status versions advance separately. Apply the separately reviewed
 before activation. Status and human-approval callers must send `recordVersion`,
 not `revision`; see work-item-contract-v1.md. No production migration is part of
 this release.
+
+
+### News briefing references
+
+News uses `{kind:"news-briefing",cid,revision,publicationId}`: `cid` is an opaque
+string of 1–128 characters, `revision` is a positive integer identifying the
+source briefing revision, and `publicationId` is a UUID. The object is strict;
+no generic `id` or extra field is accepted. No CID lookup or content fetch occurs.
+The exact issuer `https://news.bittrees.org` must have its reviewed pinned key and
+an exact mapping whose full sourceRef hash includes CID, source revision and
+publication ID. A changed reference needs its own reviewed mapping; changing it
+under an already registered event/work identity still conflicts. The source enum
+must match the mapping's `news` value.
+
+News sends `work.created` to CRM, with human review for external-write work.
+CRM alone emits the canonical `work.assigned` event to Workflow; the News envelope
+cannot target Workflow at this intake route. Empty evidence/pending review and
+assigned work-definition revision 1 remain CRM-owned. This JSON variant requires
+no new database migration, key provisioning or activation, and does not change
+the existing News/Acer trigger or any downstream publication behavior.

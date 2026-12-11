@@ -17,6 +17,7 @@ import { workItemSchema } from "../lib/work-item-schema";
 import { workSourceSchema } from "../lib/work-source-schema";
 import { workRevisionSchema } from "../lib/work-revision-schema";
 import { canonical, digest, verifyWorkEvent } from "../lib/work-item-crypto";
+import { sourceRef } from "../lib/work-item-model";
 import { sourceWorkItem } from "../lib/work-source-intake";
 import { createCorrectionPilot } from "./fixtures/index-93fd66f/lib/correction-work-source.mjs";
 import {
@@ -162,9 +163,9 @@ async function fixture() {
   map(packet.event.payload.workItem);
   return { legacy, packet };
 }
-function map(w: Record<string, unknown>) {
+function map(w: Record<string, unknown>, sourceIssuer = issuer) {
   process.env.WORK_SOURCE_MAPPINGS_JSON = JSON.stringify({
-    [issuer]: {
+    [sourceIssuer]: {
       [digest(w.sourceRef)]: {
         source: w.source,
         sourceRef: w.sourceRef,
@@ -187,6 +188,73 @@ function sign(event: FixtureEvent) {
     signature: signed.signature,
     keyId: signed.keyId,
   };
+}
+function newsFixture() {
+  const newsIssuer = "https://news.bittrees.org",
+    now = Date.now();
+  const ref = {
+    kind: "news-briefing",
+    cid: "bafy-fictional-news-briefing",
+    revision: 3,
+    publicationId: randomUUID(),
+  };
+  const item = {
+    version: 1,
+    workId: randomUUID(),
+    revision: 1,
+    source: "news",
+    sourceRef: ref,
+    title: "Fictional limitations review",
+    description: "Investigate only the cited fictional briefing.",
+    projectId: project,
+    ownerId: owner,
+    requiredRole: {
+      label: "Editorial reviewer",
+      resource: "project:news:role:editorial-reviewer",
+      workflowId: "news-editorial-review-v1",
+      workflowRevision: 1,
+    },
+    acceptanceCriteria: [
+      {
+        id: "human-review",
+        statement: "An independent human must review the source evidence.",
+        evidenceType: "human-decision",
+        required: true,
+      },
+    ],
+    riskClass: "external-write",
+    reviewMode: "human",
+    priority: "normal",
+    status: "assigned",
+    evidence: [],
+    reviewState: "pending",
+    dueAt: null,
+    expiresAt: null,
+    dependsOn: [],
+    parentWorkId: null,
+    createdAt: new Date(now).toISOString(),
+    updatedAt: new Date(now).toISOString(),
+  };
+  const payload = { workItem: item, autoStart: false };
+  const event: FixtureEvent = {
+    version: 1,
+    eventId: randomUUID(),
+    eventType: "work.created",
+    workId: item.workId,
+    workRevision: 1,
+    occurredAt: new Date(now).toISOString(),
+    issuer: newsIssuer,
+    audience: "https://crm.bittrees.org",
+    payloadDigest: digest(payload),
+    payload,
+    issuedAt: now,
+    expiresAt: now + 3600000,
+  };
+  process.env.WORK_SOURCE_PUBLIC_KEYS_JSON = JSON.stringify({
+    [newsIssuer]: pem(sourceKeys.publicKey),
+  });
+  map(item, newsIssuer);
+  return { packet: sign(event), ref, newsIssuer };
 }
 
 function request(
@@ -528,4 +596,161 @@ test("all recognized source refs round-trip; source migration remains explicitly
   );
   assert.equal(preview.status, 0, preview.stderr);
   assert.equal(JSON.parse(preview.stdout).applied, false);
+});
+test("News created work retains its exact briefing ref through canonical CRM assignment and idempotent retries", async () => {
+  const { packet, ref } = newsFixture(),
+    before = await state();
+  const accepted = await post(packet);
+  assert.equal(accepted.status, 200, await accepted.clone().text());
+  const result = await accepted.json();
+  assert.equal(result.workItem.source, "news");
+  assert.deepEqual(result.workItem.sourceRef, ref);
+  assert.equal(result.workItem.revision, 1);
+  assert.equal(result.recordVersion, 1);
+  assert.equal(result.workItem.status, "assigned");
+  assert.deepEqual(result.workItem.evidence, []);
+  assert.equal(result.workItem.reviewState, "pending");
+  assert.equal(result.workItem.reviewMode, "human");
+  assert.equal(result.runId, undefined);
+  assert.deepEqual(await (await post(packet)).json(), result);
+  assert.deepEqual(
+    await (await post(sign({ ...packet.event, eventId: randomUUID() }))).json(),
+    result,
+  );
+  for (const eventId of [packet.event.eventId, randomUUID()]) {
+    const changed = {
+      ...packet.event,
+      eventId,
+      payload: {
+        ...packet.event.payload,
+        workItem: {
+          ...packet.event.payload.workItem,
+          title: "Changed News work",
+        },
+      },
+    };
+    changed.payloadDigest = digest(changed.payload);
+    assert.equal((await post(sign(changed))).status, 409);
+  }
+  const out = (
+    await db.query(
+      "SELECT envelope FROM crm_work_item_outbox WHERE event_id=$1",
+      [result.eventId],
+    )
+  ).rows[0].envelope;
+  const verified = verifyWorkEvent(out, pem(crmKeys.publicKey));
+  assert.equal(verified.event.issuer, "https://crm.bittrees.org");
+  assert.equal(verified.event.audience, "https://workflow.bittrees.org");
+  assert.equal(verified.event.eventType, "work.assigned");
+  assert.equal(verified.event.workRevision, 1);
+  assert.equal(verified.event.workId, packet.event.workId);
+  assert.deepEqual(verified.event.payload.workItem.sourceRef, ref);
+  assert.equal(verified.event.payload.autoStart, false);
+  assert.notEqual(out.event.eventId, packet.event.eventId);
+  assert.deepEqual(await state(), {
+    tasks: before.tasks + 1,
+    works: before.works + 1,
+    outbox: before.outbox + 1,
+    receipts: before.receipts + 2,
+  });
+});
+test("News source ref is strict and bounded; wrong CID, source revision, publication or reviewed mapping deny without writes", async () => {
+  const { packet, ref } = newsFixture(),
+    before = await state();
+  assert.equal(
+    sourceRef.safeParse({ ...ref, cid: "x".repeat(128) }).success,
+    true,
+  );
+  const changes = [
+    { cid: "" },
+    { cid: "x".repeat(129) },
+    { cid: 123 },
+    { cid: "different-briefing" },
+    { revision: 0 },
+    { revision: -1 },
+    { revision: 1.5 },
+    { revision: "3" },
+    { revision: 4 },
+    { publicationId: "not-a-uuid" },
+    { publicationId: randomUUID() },
+    { id: randomUUID() },
+  ];
+  for (const change of changes) {
+    const event = {
+      ...packet.event,
+      payload: {
+        ...packet.event.payload,
+        workItem: {
+          ...packet.event.payload.workItem,
+          sourceRef: { ...ref, ...change },
+        },
+      },
+    };
+    event.payloadDigest = digest(event.payload);
+    assert.equal((await post(sign(event))).status, 403, JSON.stringify(change));
+  }
+  const mapping = process.env.WORK_SOURCE_MAPPINGS_JSON;
+  process.env.WORK_SOURCE_MAPPINGS_JSON = "{}";
+  assert.equal((await post(packet)).status, 403);
+  process.env.WORK_SOURCE_MAPPINGS_JSON = mapping;
+  const wrongOwner = {
+    ...packet.event,
+    payload: {
+      ...packet.event.payload,
+      workItem: { ...packet.event.payload.workItem, ownerId: randomUUID() },
+    },
+  };
+  wrongOwner.payloadDigest = digest(wrongOwner.payload);
+  assert.equal((await post(sign(wrongOwner))).status, 403);
+  assert.deepEqual(await state(), before);
+});
+test("News cannot target Workflow directly, bypass signature/activation or assert completion and evidence", async () => {
+  const { packet } = newsFixture(),
+    before = await state();
+  delete process.env.CRM_WORK_SOURCE_INTAKE_ENABLED;
+  try {
+    assert.equal((await post(packet)).status, 404);
+  } finally {
+    process.env.CRM_WORK_SOURCE_INTAKE_ENABLED = "1";
+  }
+  assert.equal(
+    (
+      await post(
+        sign({ ...packet.event, audience: "https://workflow.bittrees.org" }),
+      )
+    ).status,
+    403,
+  );
+  assert.equal(
+    (await post({ ...packet, signature: "a".repeat(86) + "==" })).status,
+    403,
+  );
+  for (const change of [
+    { status: "done" },
+    { reviewState: "accepted" },
+    { reviewMode: "agent-reviewer" },
+    {
+      evidence: [
+        {
+          kind: "completion",
+          operationId: randomUUID(),
+          digest: "a".repeat(64),
+          at: new Date().toISOString(),
+          source: "workflow",
+        },
+      ],
+    },
+    { completion: { workRevision: 1 } },
+  ]) {
+    const event = {
+      ...packet.event,
+      payload: {
+        ...packet.event.payload,
+        workItem: { ...packet.event.payload.workItem, ...change },
+      },
+    };
+    event.payloadDigest = digest(event.payload);
+    assert.equal((await post(sign(event))).status, 403);
+  }
+  assert.deepEqual(await state(), before);
 });
