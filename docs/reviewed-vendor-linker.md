@@ -46,10 +46,14 @@ The same reviewed report can reconcile an exact once-saved state after a lost
 reply without saving again. A new dry-run refuses already-linked tasks; later
 edits, changed organizations or authority loss hold reconciliation, never replay.
 
-`vendorResearch` v1 has an object of seven fixed textual acceptance criteria:
-`productIdentity`, `priceOrSpec`, `businessContact`, `shippingNevada`,
-`shippingPortugal`, `taxes`, `warranty`. They are requirements, never completed
-findings. Consumers must support this object before worker activation. Ordinary
+`vendorResearch` v1 matches the AI worker wire shape: `acceptance` is an array
+of 1–16 nonempty strings (each at most 500 characters); the linker supplies the
+seven existing statements covering product identity, price/specifications,
+business contact, Nevada/Portugal shipping, taxes and warranty. These are review
+requirements, never completed findings. `approvedHosts` allows 1–8 exact public
+hostnames and must include the homepage hostname; `unresolved` allows 0–16
+strings. Homepage must be a URL of at most 300 characters and pass the stricter
+HTTPS/public-host checks below. Ordinary
 record saves/imports cannot create/change this metadata or retarget its scope.
 Older clients that omit metadata preserve it when saving other allowed fields.
 
@@ -59,7 +63,7 @@ identity or vendor name. The inventory also contains `Verify dealer terms: ` nam
 prefix is stripped without interpreting the remaining task text. An unknown
 prefix is held. Only the first `Unresolved:` line is used; comma/semicolon-separated
 items are retained as untrusted questions, excluding later citation lines.
-Homepage is retained exactly; the single approved host is its HTTPS hostname,
+Homepage is retained exactly; the linker emits one approved host, its HTTPS hostname,
 including `www` or any subdomain. No wildcard/subdomain expansion, credentials,
 IP literal, local hostname, custom port, query or fragment is accepted. This
 metadata performs no fetch; consumers must separately enforce DNS/redirect and
