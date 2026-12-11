@@ -1,4 +1,5 @@
 import { z } from "zod";
+import {workDataFields,workStatuses} from "./work-item-model";
 import { contactMethodSchema } from "./contact-methods";
 import { publicContactSchema } from "./contact-research-model";
 import { organizationStandingSchema } from "./organization-standing-model";
@@ -26,6 +27,7 @@ const ref = z.union([z.uuid(), z.literal("")]).default("");
 const date = z.union([z.iso.date(), z.literal("")]).default("");
 export const recordSchema = z
   .object({
+    ...workDataFields,
     name: z.string().trim().min(1).max(200),
     email: z.union([z.email(), z.literal("")]).default(""),
     organizationId: ref,
@@ -58,7 +60,7 @@ export const recordSchema = z
       )
       .default(0),
     currency: z.enum(currencyCodes).default("EUR"),
-    status: z.enum(["Open", "Done"]).default("Open"),
+    status: z.enum(["Open", "Done", ...workStatuses]).default("Open"),
     wallet: z
       .union([z.string().regex(/^0x[a-fA-F0-9]{40}$/), z.literal("")])
       .default(""),
