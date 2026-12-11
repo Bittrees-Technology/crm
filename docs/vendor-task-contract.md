@@ -33,8 +33,10 @@ lane (160 calls per existing rate window, separate from the 40-call write lane).
 
 Strict input: `{projectId: UUID, runId: UUID, taskId?: UUID, version?: integer}`.
 Task ID and positive integer version must appear together. The MCP schema also
-advertises that dependency. Without either field the legacy AI draft/review
-selection and retry behavior is unchanged.
+advertises that dependency. Without either field the legacy request and response
+shapes remain unchanged. Ordinary selection excludes every record carrying a
+`vendorResearch` key, including null or malformed metadata; selector-free retry
+of a vendor run returns 409. Vendor work always requires the exact selector.
 
 With both fields, claim exactly that record, rechecking owner, project,
 workspace, kind, archive state, `Open` status, `AI review` category, validated
@@ -51,7 +53,10 @@ Response shape remains `{runId, task}` with `redactRecord`'s `id`, `data` and
 claims retain the validated organization ID so the consumer can verify it
 against the page. Unrelated linked references remain redacted. A changed task
 must be read again; exact retries do not bypass current eligibility/version
-checks. `tasks.finish` is unchanged.
+checks. `tasks.finish` is unchanged. Its exact duplicate result can recover the
+original committed receipt without another note; that does not make a completed
+vendor task eligible for an exact claim replay. CRM Done is not independent
+Workflow approval or permission for an external action.
 
 Consumers select through `tasks.vendor`, skip versions already in their
 `vendorCompleted`/`vendorIssues`, and claim with ID/version. Before fetching any
