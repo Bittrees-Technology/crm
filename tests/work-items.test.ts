@@ -22,6 +22,9 @@ import {
   workEvent,
 } from "../lib/work-item-model";
 import { workItemSchema } from "../lib/work-item-schema";
+import { workRevisionSchema } from "../lib/work-revision-schema";
+import { workSourceSchema } from "../lib/work-source-schema";
+import { intakeSourceWork } from "../lib/work-source-intake";
 import {
   canonical,
   digest,
@@ -66,6 +69,9 @@ const envKeys = [
   "WORK_VALIDATOR_PUBLIC_KEYS_JSON",
   "AUTH_SECRET",
   "APP_URL",
+  "CRM_WORK_SOURCE_INTAKE_ENABLED",
+  "WORK_SOURCE_PUBLIC_KEYS_JSON",
+  "WORK_SOURCE_MAPPINGS_JSON",
 ];
 const original = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
 before(async () => {
@@ -88,6 +94,8 @@ before(async () => {
   (globalThis as any).crmPool = db;
   await db.query(schema);
   await db.query(workItemSchema);
+  await db.query(workSourceSchema);
+  await db.query(workRevisionSchema);
   await db.query(fixtureInboxSchema);
   Object.assign(process.env, {
     CRM_WORK_ITEMS_ENABLED: "1",
@@ -171,7 +179,7 @@ async function seed(change: any = {}) {
   const body = {
     operationId: randomUUID(),
     taskId: task,
-    revision: 1,
+    recordVersion: 1,
     definition: definition(change),
   };
   const result = await createWorkItem(owner, workspace, body);
@@ -181,7 +189,7 @@ async function move(id: string, status: string, extra: any = {}) {
   const current = await readWorkItem(owner, workspace, id);
   return transitionWorkItem(owner, workspace, id, {
     operationId: randomUUID(),
-    revision: current.workItem.revision,
+    recordVersion: current.recordVersion,
     status,
     ...extra,
   });
@@ -246,6 +254,297 @@ function decisions(item: any, changes: any = {}) {
     ),
   };
 }
+async function sourceSeed(change: any = {}) {
+  const key = generateKeyPairSync("ed25519"),
+    issuer = "https://agent.bittrees.org";
+  const item = {
+    ...definition(change),
+    version: 1,
+    workId: randomUUID(),
+    source: "agent",
+    sourceRef: {
+      kind: "agent-task",
+      id: randomUUID(),
+      projectId: project,
+      sourceUrl: "https://agent.bittrees.org/fixture",
+    },
+    title: "Fictional stable definition",
+    description: "Synthetic only",
+    priority: "normal",
+  };
+  process.env.CRM_WORK_SOURCE_INTAKE_ENABLED = "1";
+  process.env.WORK_SOURCE_PUBLIC_KEYS_JSON = JSON.stringify({
+    [issuer]: pem(key.publicKey),
+  });
+  process.env.WORK_SOURCE_MAPPINGS_JSON = JSON.stringify({
+    [issuer]: {
+      [digest(item.sourceRef)]: {
+        source: item.source,
+        sourceRef: item.sourceRef,
+        workspaceId: workspace,
+        projectId: project,
+        ownerId: owner,
+      },
+    },
+  });
+  const now = Date.now(),
+    payload = { workItem: item, autoStart: false };
+  const event = {
+    version: 1,
+    eventId: randomUUID(),
+    eventType: "work.created",
+    workId: item.workId,
+    workRevision: 1,
+    occurredAt: new Date(now).toISOString(),
+    issuer,
+    audience: "https://crm.bittrees.org",
+    payloadDigest: digest(payload),
+    payload,
+    issuedAt: now,
+    expiresAt: now + 3600000,
+  };
+  const result = await intakeSourceWork(
+    signWorkPayload(event, domains.event, pem(key.privateKey)),
+  );
+  return { id: item.workId, task: result.taskId, assigned: result };
+}
+test("source definition stays revision 1 at record version 3 and accepts only both original exact decisions", async () => {
+  const f = await sourceSeed(),
+    p = decisions(f.assigned.workItem);
+  assert.equal(f.assigned.recordVersion, 1);
+  assert.equal(f.assigned.workItem.revision, 1);
+  const progress = await move(f.id, "in_progress");
+  assert.equal(progress.recordVersion, 2);
+  assert.equal(progress.workItem.revision, 1);
+  const review = await move(f.id, "needs_review");
+  assert.equal(review.recordVersion, 3);
+  assert.equal(review.workItem.revision, 1);
+  const out = (
+    await db.query(
+      "SELECT work_revision,envelope FROM crm_work_item_outbox WHERE work_id=$1",
+      [f.id],
+    )
+  ).rows;
+  assert.equal(out.length, 1);
+  assert.equal(out[0].work_revision, 1);
+  assert.equal(out[0].envelope.event.workRevision, 1);
+  assert.equal(out[0].envelope.event.payload.workItem.revision, 1);
+  assert.equal(
+    out[0].envelope.event.payload.workItem.recordVersion,
+    undefined,
+    "Record concurrency is not added to the signed definition",
+  );
+  await assert.rejects(
+    transitionWorkItem(owner, workspace, f.id, {
+      operationId: randomUUID(),
+      recordVersion: 2,
+      status: "done",
+      ...p,
+    }),
+    (e: any) => e.status === 409,
+  );
+  for (const partial of [
+    { completion: p.completion },
+    { validation: p.validation },
+    {},
+  ])
+    await assert.rejects(
+      move(f.id, "done", partial),
+      (e: any) => e.status === 403,
+    );
+  const done = await move(f.id, "done", p);
+  assert.equal(done.recordVersion, 4);
+  assert.equal(done.workItem.revision, 1);
+  const saved = (
+    await db.query(
+      "SELECT work_revision,record_version FROM crm_work_item_decisions WHERE work_id=$1",
+      [f.id],
+    )
+  ).rows;
+  assert.equal(saved.length, 2);
+  for (const d of saved) {
+    assert.equal(d.work_revision, 1);
+    assert.equal(d.record_version, 3);
+  }
+  assert.equal(
+    (
+      await db.query(
+        "SELECT work_revision FROM crm_work_items WHERE work_id=$1",
+        [f.id],
+      )
+    ).rows[0].work_revision,
+    1,
+  );
+});
+test("rejected decision retains revision 1; a new independent review revision can accept the original completion", async () => {
+  const f = await sourceSeed(),
+    p = decisions(f.assigned.workItem);
+  await move(f.id, "in_progress");
+  await move(f.id, "needs_review");
+  const rejected = signWorkPayload(
+    {
+      ...p.validation.event,
+      decision: "rejected",
+      criteriaResults: [
+        {
+          criterionId: "proof",
+          met: false,
+          evidenceDigest: p.validation.event.evidenceDigest,
+        },
+      ],
+    },
+    domains.validation,
+    pem(reviewer.privateKey),
+  );
+  const blocked = await move(f.id, "blocked", { validation: rejected });
+  assert.equal(blocked.recordVersion, 4);
+  assert.equal(blocked.workItem.revision, 1);
+  assert.equal(blocked.reviewState, "rejected");
+  const review = await move(f.id, "needs_review");
+  assert.equal(review.recordVersion, 5);
+  assert.equal(review.workItem.revision, 1);
+  const accepted = signWorkPayload(
+    { ...p.validation.event, validatorRevision: 2 },
+    domains.validation,
+    pem(reviewer.privateKey),
+  );
+  const done = await move(f.id, "done", {
+    completion: p.completion,
+    validation: accepted,
+  });
+  assert.equal(done.workItem.status, "done");
+  assert.equal(done.workItem.revision, 1);
+  assert.equal(done.recordVersion, 6);
+  const saved = (
+    await db.query(
+      "SELECT work_revision,validator_revision,decision FROM crm_work_item_decisions WHERE work_id=$1",
+      [f.id],
+    )
+  ).rows;
+  assert.equal(saved.length, 3);
+  assert.ok(saved.every((r: any) => r.work_revision === 1));
+  assert.ok(
+    saved.some(
+      (r: any) => r.decision === "rejected" && r.validator_revision === 1,
+    ),
+  );
+});
+test("work-definition changes require a successor; API aliases and SQL counter changes cannot bypass this", async () => {
+  const f = await sourceSeed();
+  const definitions = [
+    { requiredRole: { ...f.assigned.workItem.requiredRole, label: "Changed" } },
+    { workflowId: "changed" },
+    { workflowRevision: 2 },
+    {
+      acceptanceCriteria: [
+        {
+          id: "new",
+          statement: "changed",
+          evidenceType: "citation",
+          required: true,
+        },
+      ],
+    },
+    { sourceRef: { ...f.assigned.workItem.sourceRef, id: randomUUID() } },
+    { riskClass: "financial" },
+    { reviewMode: "human" },
+  ];
+  for (const patch of definitions) {
+    await assert.rejects(
+      transitionWorkItem(owner, workspace, f.id, {
+        operationId: randomUUID(),
+        recordVersion: 1,
+        status: "in_progress",
+        ...patch,
+      }),
+    );
+    await assert.rejects(
+      transaction(async (client) => {
+        await client.query(
+          "SELECT set_config('crm.work_item_write','v1',true)",
+        );
+        await client.query(
+          "UPDATE records SET data=data||$1::jsonb,version=version+1 WHERE id=$2",
+          [patch, f.task],
+        );
+      }),
+      { code: "23514" },
+    );
+  }
+  await assert.rejects(
+    transitionWorkItem(owner, workspace, f.id, {
+      operationId: randomUUID(),
+      revision: 1,
+      status: "in_progress",
+    }),
+  );
+  await assert.rejects(
+    db.query("UPDATE crm_work_items SET work_revision=2 WHERE work_id=$1", [
+      f.id,
+    ]),
+    { code: "23514" },
+  );
+  const current = await readWorkItem(owner, workspace, f.id);
+  assert.equal(current.recordVersion, 1);
+  assert.equal(current.workItem.revision, 1);
+});
+test("SQL done guard matches definition revision plus current record version and signed revision", async () => {
+  const f = await sourceSeed(),
+    p = decisions(f.assigned.workItem);
+  await move(f.id, "in_progress");
+  await move(f.id, "needs_review");
+  for (const [workRevision, recordVersion, signedRevision] of [
+    [3, 3, 1],
+    [1, 2, 1],
+    [1, 3, 3],
+  ]) {
+    for (const kind of ["completion", "validation"] as const) {
+      const envelope = {
+          ...p[kind],
+          event: { ...p[kind].event, workRevision: signedRevision },
+        },
+        e = envelope.event;
+      await db.query(
+        "INSERT INTO crm_work_item_decisions(work_id,work_revision,record_version,kind,validator_id,validator_revision,decision_digest,envelope,run_id,result_digest,evidence_digest,decision,validator_principal,generator_principal,valid_until) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,to_timestamp($15/1000.0))",
+        [
+          f.id,
+          workRevision,
+          recordVersion,
+          kind,
+          kind === "validation" ? "reviewer" : "",
+          kind === "validation" ? 1 : 0,
+          digest(envelope),
+          envelope,
+          e.runId,
+          e.resultDigest,
+          e.evidenceDigest,
+          kind === "validation" ? "accepted" : null,
+          validator,
+          generator,
+          e.expiresAt,
+        ],
+      );
+    }
+    await assert.rejects(
+      transaction(async (client) => {
+        await client.query(
+          "SELECT set_config('crm.work_item_write','v1',true)",
+        );
+        await client.query(
+          "UPDATE records SET data=jsonb_set(data,'{status}','\"done\"'),version=version+1 WHERE id=$1",
+          [f.task],
+        );
+      }),
+      { code: "23514" },
+    );
+    await db.query("DELETE FROM crm_work_item_decisions WHERE work_id=$1", [
+      f.id,
+    ]); // Disposable adversarial fixture only.
+  }
+  const done = await move(f.id, "done", p);
+  assert.equal(done.recordVersion, 4);
+  assert.equal(done.workItem.revision, 1);
+});
 const humanRequest = (authentication = true) => {
   const proof = issueSessionProof(
     {
@@ -315,7 +614,8 @@ test("migration previews without database or apply flag", () => {
 test("creation is optimistic, source assigns permanent work ID, retries return original result", async () => {
   const f = await seed();
   assert.equal(f.result.workItem.status, "open");
-  assert.equal(f.result.workItem.revision, 2);
+  assert.equal(f.result.workItem.revision, 1);
+  assert.equal(f.result.recordVersion, 2);
   assert.equal(f.result.workItem.sourceRef.revision, 1);
   assert.deepEqual(await createWorkItem(owner, workspace, f.body), f.result);
   await assert.rejects(
@@ -336,7 +636,7 @@ test("creation is optimistic, source assigns permanent work ID, retries return o
 });
 test("two concurrent status writes commit once; stale and invalid transitions deny", async () => {
   const f = await seed(),
-    body = { operationId: randomUUID(), revision: 2, status: "assigned" };
+    body = { operationId: randomUUID(), recordVersion: 2, status: "assigned" };
   const result = await Promise.all([
     transitionWorkItem(owner, workspace, f.id, body),
     transitionWorkItem(owner, workspace, f.id, body),
@@ -418,7 +718,7 @@ test("done requires both exact current envelopes and independent accepted valida
   );
   const body = {
     operationId: randomUUID(),
-    revision: f.current.workItem.revision,
+    recordVersion: f.current.recordVersion,
     status: "done",
     ...p,
   };
@@ -434,7 +734,7 @@ test("done requires both exact current envelopes and independent accepted valida
 test("mismatched revision, wrong issuer/audience/key, expired and changed digests deny", async () => {
   const f = await ready();
   for (const validation of [
-    { workRevision: f.current.workItem.revision - 1 },
+    { workRevision: f.current.workItem.revision + 1 },
     { workflowRevision: 2 },
     { audience: "https://other.invalid" },
     { issuer: "https://other.invalid" },
@@ -475,11 +775,22 @@ test("rejection retains signed criterion evidence and returns blocked or needs_r
   assert.equal(next.evidence.length, 1);
 });
 test("human approvalRef requires verified session and matches the exact human decision", async () => {
-  const f = await ready({ riskClass: "financial", reviewMode: "human" }),
-    initial = decisions(f.current.workItem);
+  const source = await sourceSeed({
+    riskClass: "financial",
+    reviewMode: "human",
+  });
+  await move(source.id, "in_progress");
+  await move(source.id, "needs_review");
+  const f = {
+      ...source,
+      current: await readWorkItem(owner, workspace, source.id),
+    },
+    initial = decisions(source.assigned.workItem);
+  assert.equal(f.current.recordVersion, 3);
+  assert.equal(f.current.workItem.revision, 1);
   const input = {
     operationId: randomUUID(),
-    revision: f.current.workItem.revision,
+    recordVersion: f.current.recordVersion,
     completion: initial.completion,
     validatorId: "human",
     validatorRevision: 1,
@@ -499,6 +810,8 @@ test("human approvalRef requires verified session and matches the exact human de
   );
   const ref = await approveWorkHuman(humanRequest(), workspace, f.id, input);
   assert.equal(ref.validatorPrincipal, "person:" + owner);
+  assert.equal(ref.workRevision, 1);
+  assert.equal(ref.recordVersion, 3);
   const now = Date.now();
   const v = {
     ...initial.validation.event,
@@ -530,6 +843,56 @@ test("human approvalRef requires verified session and matches the exact human de
     validation,
   });
   assert.equal(done.workItem.status, "done");
+});
+test("human approval stays bound to its record version after later status transitions", async () => {
+  const f = await sourceSeed({ riskClass: "financial", reviewMode: "human" }),
+    p = decisions(f.assigned.workItem);
+  await move(f.id, "in_progress");
+  await move(f.id, "needs_review");
+  const body = {
+    operationId: randomUUID(),
+    recordVersion: 3,
+    completion: p.completion,
+    validatorId: "human",
+    validatorRevision: 1,
+    generatorPrincipal: generator,
+    decision: "accepted",
+    criteriaResults: p.validation.event.criteriaResults,
+  };
+  const ref = await approveWorkHuman(humanRequest(), workspace, f.id, body);
+  await move(f.id, "blocked");
+  await move(f.id, "needs_review");
+  await assert.rejects(
+    approveWorkHuman(humanRequest(), workspace, f.id, {
+      ...body,
+      operationId: randomUUID(),
+    }),
+    (e: any) => e.status === 409,
+  );
+  const now = Date.now(),
+    v = signWorkPayload(
+      {
+        ...p.validation.event,
+        validatorId: "human",
+        validatorKind: "human",
+        validatorPrincipal: "person:" + owner,
+        approvalRef: ref.approvalRef,
+        keyId: publicKeyId(pem(humanService.publicKey)),
+        issuedAt: now,
+        expiresAt: Math.min(now + 280000, ref.expiresAt),
+        decidedAt: new Date(now).toISOString(),
+      },
+      domains.validation,
+      pem(humanService.privateKey),
+    );
+  await assert.rejects(
+    move(f.id, "done", { completion: p.completion, validation: v }),
+    (e: any) => e.status === 403,
+  );
+  const current = await readWorkItem(owner, workspace, f.id);
+  assert.equal(current.recordVersion, 5);
+  assert.equal(current.workItem.revision, 1);
+  assert.equal(current.workItem.status, "needs_review");
 });
 test("signed outbox receiver is durable, replay safe, rejects changed event IDs and unknown keys", async () => {
   const f = await seed();
@@ -588,7 +951,7 @@ test("actual protected API supports exact create/read/status and owner-only outb
   );
   const body = {
     operationId: randomUUID(),
-    revision: 1,
+    recordVersion: 1,
     taskId: task,
     definition: definition(),
   };
@@ -604,12 +967,24 @@ test("actual protected API supports exact create/read/status and owner-only outb
   const created = await POST(request("", "POST", body));
   assert.equal(created.status, 201);
   const data = await created.json();
+  assert.equal(
+    (
+      await PATCH(
+        request("/" + data.workItem.workId, "PATCH", {
+          operationId: randomUUID(),
+          revision: data.workItem.revision,
+          status: "assigned",
+        }),
+      )
+    ).status,
+    400,
+  );
   const read = await GET(request("/" + data.workItem.workId));
   assert.equal(read.status, 200);
   const assigned = await PATCH(
     request("/" + data.workItem.workId, "PATCH", {
       operationId: randomUUID(),
-      revision: data.workItem.revision,
+      recordVersion: data.recordVersion,
       status: "assigned",
     }),
   );

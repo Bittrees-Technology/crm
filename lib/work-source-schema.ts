@@ -12,6 +12,10 @@ const sourceGuard = `
   RETURN NEW;
  END IF;
 `;
+export const workSourceRecordGuard = workItemRecordGuard.replace(
+  " IF current_setting('crm.work_item_write',true)",
+  sourceGuard + " IF current_setting('crm.work_item_write',true)",
+);
 export const workSourceSchema = `
 ALTER TABLE crm_work_items ADD COLUMN IF NOT EXISTS source_issuer text;
 ALTER TABLE crm_work_items ADD COLUMN IF NOT EXISTS source_event_id uuid;
@@ -23,5 +27,5 @@ CREATE TABLE IF NOT EXISTS crm_work_source_events(
  work_id uuid NOT NULL REFERENCES crm_work_items(work_id), response jsonb NOT NULL,
  received_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
-${workItemRecordGuard.replace(" IF current_setting('crm.work_item_write',true)", sourceGuard + " IF current_setting('crm.work_item_write',true)")}
+${workSourceRecordGuard}
 `;

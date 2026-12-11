@@ -120,3 +120,11 @@ case. The v1.1 positive fixture changes only eventType, audience and optional
 autoStart before signing with that same Index helper, preserving the actual
 work-item shape, sourceRef and acceptance criteria. This is not a claim that the
 parallel Index or Workflow release is complete. No Index files are modified.
+
+Phase 1.8 adds a top-level `recordVersion` to the intake/read response, initially
+1. Signed `workItem.revision`/event `workRevision` remain definition revision 1
+while later status versions advance separately. Apply the separately reviewed
+`migrate-work-revision.ts --apply-reviewed-schema` after the existing schemas
+before activation. Status and human-approval callers must send `recordVersion`,
+not `revision`; see work-item-contract-v1.md. No production migration is part of
+this release.

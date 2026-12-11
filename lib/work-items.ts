@@ -38,7 +38,7 @@ const denied = () =>
     403,
     "Current exact work completion and independent validation required.",
   );
-const base = { operationId: z.uuid(), revision: z.int().positive() };
+const base = { operationId: z.uuid(), recordVersion: z.int().positive() };
 const createBody = z.strictObject({
   ...base,
   taskId: z.uuid(),
@@ -69,7 +69,7 @@ export function workItemView(row: any) {
   const item = workItem.parse({
     version: 1,
     workId: d.workId,
-    revision: row.version,
+    revision: row.work_revision,
     source: d.source,
     sourceRef: d.sourceRef,
     title: d.name,
@@ -93,6 +93,7 @@ export function workItemView(row: any) {
   });
   return {
     workItem: item,
+    recordVersion: z.int().positive().parse(row.version),
     evidence: z.array(workEvidence).parse(d.evidence),
     reviewState: z
       .enum(["pending", "accepted", "rejected"])
@@ -102,7 +103,7 @@ export function workItemView(row: any) {
 async function record(db: PoolClient, w: string, id: string) {
   const r = (
     await db.query(
-      "SELECT r.* FROM crm_work_items x JOIN records r ON r.id=x.task_id AND r.workspace_id=x.workspace_id WHERE x.work_id=$1 AND x.workspace_id=$2 AND r.kind='tasks' AND r.archived_at IS NULL FOR UPDATE OF r",
+      "SELECT r.*,x.work_revision FROM crm_work_items x JOIN records r ON r.id=x.task_id AND r.workspace_id=x.workspace_id WHERE x.work_id=$1 AND x.workspace_id=$2 AND r.kind='tasks' AND r.archived_at IS NULL FOR UPDATE OF r",
       [id, w],
     )
   ).rows[0];
@@ -126,7 +127,9 @@ async function receipt(
     throw conflict("Operation ID already has a different payload.");
   return old?.response;
 }
-async function mutation<T extends { operationId: string; revision: number }>(
+async function mutation<
+  T extends { operationId: string; recordVersion: number },
+>(
   u: string,
   w: string,
   body: T,
@@ -151,7 +154,7 @@ async function write(db: PoolClient, row: any, data: any) {
   await db.query("SELECT set_config('crm.work_item_write','v1',true)");
   const r = (
     await db.query(
-      "UPDATE records SET data=$1,version=version+1,updated_at=clock_timestamp() WHERE id=$2 AND workspace_id=$3 AND version=$4 RETURNING *",
+      "UPDATE records SET data=$1,version=version+1,updated_at=clock_timestamp() WHERE id=$2 AND workspace_id=$3 AND version=$4 RETURNING records.*,(SELECT work_revision FROM crm_work_items WHERE task_id=records.id) AS work_revision",
       [recordSchema.parse(data), row.id, row.workspace_id, row.version],
     )
   ).rows[0];
@@ -175,7 +178,7 @@ export async function emitWorkItemEvent(
     eventId: randomUUID(),
     eventType: type,
     workId: row.data.workId,
-    workRevision: row.version,
+    workRevision: row.work_revision,
     occurredAt: new Date(now).toISOString(),
     issuer: "https://crm.bittrees.org",
     audience: "https://workflow.bittrees.org",
@@ -196,8 +199,8 @@ export async function emitWorkItemEvent(
   );
   return event.eventId;
 }
-function current(row: any, revision: number) {
-  if (row.version !== revision) throw conflict();
+function current(row: any, recordVersion: number) {
+  if (row.version !== recordVersion) throw conflict();
   if (row.data.expiresAt && Date.parse(row.data.expiresAt) <= Date.now())
     throw conflict("Work-item approval window expired.");
 }
@@ -227,7 +230,7 @@ export async function createWorkItem(u: string, w: string, raw: unknown) {
       )
     ).rows[0];
     if (!row) throw new HttpError(404, "Task not found.");
-    if (row.version !== body.revision) throw conflict();
+    if (row.version !== body.recordVersion) throw conflict();
     if (row.data.workId)
       throw conflict("This task already has a permanent work ID.");
     if (
@@ -327,7 +330,7 @@ const tuple = (v: any) => ({
 function exact(row: any, e: any) {
   if (
     e.workId !== row.data.workId ||
-    e.workRevision !== row.version ||
+    e.workRevision !== row.work_revision ||
     e.workflowId !== row.data.workflowId ||
     e.workflowRevision !== row.data.workflowRevision
   )
@@ -393,11 +396,12 @@ async function approval(db: PoolClient, row: any, v: any) {
   const a = (
     await db.query(
       "SELECT * FROM crm_work_human_approvals WHERE approval_ref::text=$1 AND work_id=$2 AND work_revision=$3 FOR SHARE",
-      [v.approvalRef, row.data.workId, row.version],
+      [v.approvalRef, row.data.workId, row.work_revision],
     )
   ).rows[0];
   if (
     !a ||
+    a.record_version !== row.version ||
     a.validator_id !== v.validatorId ||
     a.validator_revision !== v.validatorRevision ||
     a.principal !== v.validatorPrincipal ||
@@ -425,7 +429,7 @@ async function saveDecision(
   const old = (
     await db.query(
       "SELECT decision_digest FROM crm_work_item_decisions WHERE work_id=$1 AND work_revision=$2 AND kind=$3 AND validator_id=$4 AND validator_revision=$5",
-      [row.data.workId, row.version, kind, id, revision],
+      [row.data.workId, row.work_revision, kind, id, revision],
     )
   ).rows[0];
   if (old) {
@@ -434,10 +438,10 @@ async function saveDecision(
     return;
   }
   await db.query(
-    "INSERT INTO crm_work_item_decisions(work_id,work_revision,kind,validator_id,validator_revision,decision_digest,envelope,run_id,result_digest,evidence_digest,decision,validator_principal,generator_principal,valid_until) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,to_timestamp($14/1000.0))",
+    "INSERT INTO crm_work_item_decisions(work_id,work_revision,kind,validator_id,validator_revision,decision_digest,envelope,run_id,result_digest,evidence_digest,decision,validator_principal,generator_principal,valid_until,record_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,to_timestamp($14/1000.0),$15)",
     [
       row.data.workId,
-      row.version,
+      row.work_revision,
       kind,
       id,
       revision,
@@ -450,6 +454,7 @@ async function saveDecision(
       e.validatorPrincipal ?? null,
       e.generatorPrincipal ?? null,
       e.expiresAt,
+      row.version,
     ],
   );
 }
@@ -464,7 +469,7 @@ export async function transitionWorkItem(
   const body = transitionBody.parse(raw);
   return mutation(u, w, body, "work.transition:" + id, async (db) => {
     const row = await record(db, w, id);
-    current(row, body.revision);
+    current(row, body.recordVersion);
     const d = row.data;
     let c: any, v: any;
     const evidence = [...d.evidence];
@@ -570,7 +575,7 @@ export async function approveWorkHuman(
     "work.human-approval:" + id,
     async (db) => {
       const row = await record(db, w, id);
-      current(row, body.revision);
+      current(row, body.recordVersion);
       if (!["needs_review", "blocked"].includes(row.data.status))
         throw conflict("Work item is not awaiting human review.");
       const c = completion(body.completion);
@@ -588,7 +593,7 @@ export async function approveWorkHuman(
       const old = (
         await db.query(
           "SELECT approval_ref FROM crm_work_human_approvals WHERE work_id=$1 AND work_revision=$2 AND validator_id=$3 AND validator_revision=$4",
-          [id, row.version, body.validatorId, body.validatorRevision],
+          [id, row.work_revision, body.validatorId, body.validatorRevision],
         )
       ).rows[0];
       if (old)
@@ -598,11 +603,11 @@ export async function approveWorkHuman(
       const approvalRef = randomUUID(),
         expiresAt = Date.now() + 300000;
       await db.query(
-        "INSERT INTO crm_work_human_approvals(approval_ref,work_id,work_revision,validator_id,validator_revision,principal,generator_principal,tuple_digest,decision,criteria_digest,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,to_timestamp($11/1000.0))",
+        "INSERT INTO crm_work_human_approvals(approval_ref,work_id,work_revision,validator_id,validator_revision,principal,generator_principal,tuple_digest,decision,criteria_digest,expires_at,record_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,to_timestamp($11/1000.0),$12)",
         [
           approvalRef,
           id,
-          row.version,
+          row.work_revision,
           body.validatorId,
           body.validatorRevision,
           "person:" + human.id,
@@ -611,12 +616,14 @@ export async function approveWorkHuman(
           body.decision,
           digest(body.criteriaResults),
           expiresAt,
+          row.version,
         ],
       );
       return {
         approvalRef,
         workId: id,
-        workRevision: row.version,
+        workRevision: row.work_revision,
+        recordVersion: row.version,
         validatorId: body.validatorId,
         validatorRevision: body.validatorRevision,
         validatorPrincipal: "person:" + human.id,
