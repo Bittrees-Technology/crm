@@ -1,5 +1,6 @@
 import { before, beforeEach, after, test } from "node:test";
 import assert from "node:assert/strict";
+import { vendorResearchSchema as aiVendorResearchSchema } from "./fixtures/vendor-worker-schema";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -352,6 +353,95 @@ test("ordinary saves/import cannot forge vendor scope; omission preserves metada
     /held/,
   );
 });
+test("generated report metadata matches the pinned AI worker schema for every task", async () => {
+  const r = await report();
+  for (const p of r.groups.flatMap((g) => g.tasks)) {
+    assert.deepEqual(
+      aiVendorResearchSchema.parse(p.changes.vendorResearch),
+      p.changes.vendorResearch,
+    );
+    assert.deepEqual(p.changes.vendorResearch.acceptance, [
+      ...vendorAcceptance,
+    ]);
+    assert.equal(p.changes.vendorResearch.acceptance.length, 7);
+  }
+});
+
+test("wire bounds match AI arrays and URL length while preserving exact public-host checks", async () => {
+  const r = await report(),
+    metadata = r.groups[0].tasks[0].changes.vendorResearch;
+  const valid = [
+    { ...metadata, acceptance: ["One reviewed criterion"] },
+    { ...metadata, acceptance: Array(16).fill("Reviewed criterion") },
+    { ...metadata, unresolved: [] },
+    { ...metadata, unresolved: Array(16).fill("Open question") },
+    {
+      ...metadata,
+      approvedHosts: ["another.example.com", ...metadata.approvedHosts],
+    },
+    {
+      ...metadata,
+      approvedHosts: [
+        ...metadata.approvedHosts,
+        ...Array.from({ length: 7 }, (_, i) => `host${i}.example.com`),
+      ],
+    },
+    {
+      ...metadata,
+      homepage:
+        "https://vendor.example.com/" +
+        "x".repeat(300 - "https://vendor.example.com/".length),
+      approvedHosts: ["vendor.example.com"],
+    },
+  ];
+  for (const candidate of valid) {
+    assert.equal(vendorResearchSchema.safeParse(candidate).success, true);
+    assert.equal(aiVendorResearchSchema.safeParse(candidate).success, true);
+  }
+  const invalid = [
+    { ...metadata, acceptance: [] },
+    { ...metadata, acceptance: Array(17).fill("criterion") },
+    { ...metadata, acceptance: [""] },
+    { ...metadata, acceptance: ["x".repeat(501)] },
+    { ...metadata, acceptance: { productIdentity: "Old object" } },
+    { ...metadata, unresolved: Array(17).fill("question") },
+    { ...metadata, approvedHosts: [] },
+    {
+      ...metadata,
+      approvedHosts: [
+        ...metadata.approvedHosts,
+        ...Array.from({ length: 8 }, (_, i) => `host${i}.example.com`),
+      ],
+    },
+    {
+      ...metadata,
+      homepage:
+        "https://vendor.example.com/" +
+        "x".repeat(301 - "https://vendor.example.com/".length),
+      approvedHosts: ["vendor.example.com"],
+    },
+  ];
+  for (const candidate of invalid) {
+    assert.equal(vendorResearchSchema.safeParse(candidate).success, false);
+    assert.equal(aiVendorResearchSchema.safeParse(candidate).success, false);
+  }
+  for (const host of [
+    "*.example.com",
+    "127.0.0.1",
+    "vendor.local",
+    "example.com/path",
+    "example.com:444",
+    "EXAMPLE.COM",
+  ])
+    assert.equal(
+      vendorResearchSchema.safeParse({
+        ...metadata,
+        approvedHosts: [...metadata.approvedHosts, host],
+      }).success,
+      false,
+    );
+});
+
 test("strict host, criteria and selection validation", async () => {
   const r = await report(),
     metadata = r.groups[0].tasks[0].changes.vendorResearch;
