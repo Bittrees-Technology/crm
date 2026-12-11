@@ -1,3 +1,4 @@
+import {workItemsEnabled,createWorkItem,readWorkItem,transitionWorkItem,approveWorkHuman,readWorkOutbox} from "../../../lib/work-items";
 import { workflowAssignmentSource, workflowAssignmentSourceEnabled } from "@/lib/workflow-assignment-source";
 import { reviewPeopleContacts } from "@/lib/contact-research";
 import { backlogConsent } from "@/lib/backlog-consent";
@@ -341,6 +342,21 @@ async function handle(req: NextRequest) {
         );
         return response;
       }
+    }
+    const workRoute=path.match(/^workspaces\/([^/]+)\/work-items(?:\/([^/]+))?(?:\/(human-approval))?$/);
+    if(workRoute){
+      if(!workItemsEnabled())throw new HttpError(404,"Not found.");
+      const [,workspace,workId,human]=workRoute;z.uuid().parse(workspace);
+      const actor=(await currentUser(req))!;
+      if(req.method!=="GET")await rateLimit("user:"+actor.id,300);
+      if(!workId&&req.method==="POST")return json(await createWorkItem(actor.id,workspace,body),201);
+      if(workId==="outbox"&&!human&&req.method==="GET")return json(await readWorkOutbox(actor.id,workspace,req.nextUrl.searchParams.get("after")??"0",Number(req.nextUrl.searchParams.get("limit")??100)));
+      if(workId){z.uuid().parse(workId);
+        if(human&&req.method==="POST")return json(await approveWorkHuman(req,workspace,workId,body),201);
+        if(!human&&req.method==="GET")return json(await readWorkItem(actor.id,workspace,workId));
+        if(!human&&req.method==="PATCH")return json(await transitionWorkItem(actor.id,workspace,workId,body));
+      }
+      throw new HttpError(404,"Not found.");
     }
     const user = (await currentUser(req))!;
     if (req.method !== "GET") await rateLimit("user:" + user.id, 300);

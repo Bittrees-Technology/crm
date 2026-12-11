@@ -1,5 +1,6 @@
 import { supplierSignature, trustedSupplierData, withoutSupplierMetadata } from "./supplier-research";
 import { getAddress } from "ethers";
+import {workDataFields,workStatuses} from "./work-item-model";
 import {
   accessIds,
   checkRecordAccess,
@@ -226,6 +227,8 @@ export async function saveRecordInTransaction(
         ).rows[0]?.data
       : undefined;
     const submitted = (input as any)?.data || {};
+    if (previous?.workId || Object.keys(workDataFields).some(k => submitted[k] !== undefined) || (workStatuses as readonly string[]).includes(body.data.status))
+      throw new HttpError(409, "Use the governed work-item operation; legacy saves cannot alter work items.");
     if (submitted.publicContacts !== undefined && supplierSignature(submitted.publicContacts) !== supplierSignature(previous?.publicContacts ?? []))
       throw new HttpError(403, "Public contact evidence requires the owner review import.");
     if (previous?.publicContacts) body.data.publicContacts = previous.publicContacts;
@@ -351,6 +354,8 @@ export async function deleteRecord(
     const role = await membership(w, userId, true, false, db);
     await db.query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE", [w]);
     await checkRecordAccess(db, userId, w, id);
+    if ((await db.query("SELECT data->>'workId' AS work_id FROM records WHERE id=$1 AND workspace_id=$2",[id,w])).rows[0]?.work_id)
+      throw new HttpError(409,"Work items are retained; use the governed cancelled transition.");
     const linked = await db.query(
       `SELECT id FROM records WHERE workspace_id=$1 AND id<>$2 AND (data->>'organizationId'=$2::text OR data->>'personId'=$2::text OR data->>'projectId'=$2::text OR data->>'opportunityId'=$2::text) LIMIT 1`,
       [w, id],
@@ -384,6 +389,8 @@ export async function importRecords(userId: string, w: string, input: unknown) {
       rows: z.array(recordSchema).min(1).max(500),
     })
     .parse(input);
+  if(body.rows.some(r => r.workId || Object.keys(workDataFields).some(k => (r as any)[k] !== undefined)))
+    throw new HttpError(409,"Work-item fields require the governed source operation.");
   if (body.rows.some((r) => r.publicContacts !== undefined))
     throw new HttpError(403, "Public contact evidence requires the owner review import.");
   if (body.rows.some((r) => r.organizationStanding !== undefined))
