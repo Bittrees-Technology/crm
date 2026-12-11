@@ -1,9 +1,10 @@
 import { z } from "zod";
-import {workDataFields,workStatuses} from "./work-item-model";
+import { workDataFields, workStatuses } from "./work-item-model";
 import { contactMethodSchema } from "./contact-methods";
 import { publicContactSchema } from "./contact-research-model";
 import { organizationStandingSchema } from "./organization-standing-model";
 import { currencyCodes, validAmount } from "./currencies";
+import { vendorResearchSchema } from "./vendor-research-model";
 export const kinds = [
   "people",
   "organizations",
@@ -41,6 +42,7 @@ export const recordSchema = z
       .default(""),
     contactMethods: z.array(contactMethodSchema).max(20).optional(),
     category: short,
+    vendorResearch: vendorResearchSchema.optional(),
     organizationStanding: organizationStandingSchema.optional(),
     publicContacts: z.array(publicContactSchema).max(50).optional(),
     investorFit: z
