@@ -106,6 +106,12 @@ export const sourceRef = z.discriminatedUnion("kind", [
     id: z.uuid(),
     publicationId: z.uuid(),
   }),
+  z.strictObject({
+    kind: z.literal("news-briefing"),
+    cid: z.string().min(1).max(128),
+    revision: z.int().positive(),
+    publicationId: z.uuid(),
+  }),
 ]);
 export const reviewState = z.enum(["pending", "accepted", "rejected"]);
 export const workDefinition = z
