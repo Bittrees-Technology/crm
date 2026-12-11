@@ -1,3 +1,4 @@
+import { intakeSourceWork, workSourceIntakeEnabled } from "../../../lib/work-source-intake";
 import {workItemsEnabled,createWorkItem,readWorkItem,transitionWorkItem,approveWorkHuman,readWorkOutbox} from "../../../lib/work-items";
 import { workflowAssignmentSource, workflowAssignmentSourceEnabled } from "@/lib/workflow-assignment-source";
 import { reviewPeopleContacts } from "@/lib/contact-research";
@@ -76,6 +77,23 @@ async function handle(req: NextRequest) {
       headers: { "Cache-Control": "no-store", ...headers },
     });
   try {
+    if (path === "integrations/work-items/intake") {
+      if (!workSourceIntakeEnabled()) throw new HttpError(404, "Not found.");
+      if (req.method !== "POST") return json({error:"Method not allowed."},405,{Allow:"POST"});
+      if (req.nextUrl.search || req.headers.has("cookie") || req.headers.has("origin"))
+        throw new HttpError(403,"Use signed source transport without session headers.");
+      if (!/^application\/json(?:;\s*charset=utf-8)?$/i.test(req.headers.get("content-type")||"") ||
+          ![null,"identity"].includes(req.headers.get("content-encoding"))) throw new HttpError(415,"Use uncompressed JSON.");
+      const reader=req.body?.getReader(); if(!reader) throw new HttpError(400,"Source body required.");
+      const chunks:Uint8Array[]=[];let size=0;
+      try { for(;;) { const next=await reader.read();if(next.done)break;size+=next.value.byteLength;
+        if(size>256000)throw new HttpError(413,"Source body too large.");chunks.push(next.value); } }
+      finally { await reader.cancel(); }
+      let input:unknown;
+      try { input=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Buffer.concat(chunks))); }
+      catch { throw new HttpError(400,"Invalid source JSON."); }
+      return json(await intakeSourceWork(input));
+    }
     if (path === "cron/digest" && req.method === "GET") {
       const expected = Buffer.from("Bearer " + (process.env.CRON_SECRET || "")),
         actual = Buffer.from(req.headers.get("authorization") || "");

@@ -64,7 +64,7 @@ const humanBody = z.strictObject({
     .refine((v) => new Set(v.map((r) => r.criterionId)).size === v.length),
 });
 const iso = (v: unknown) => new Date(v as string).toISOString();
-function view(row: any) {
+export function workItemView(row: any) {
   const d = row.data;
   const item = workItem.parse({
     version: 1,
@@ -158,7 +158,7 @@ async function write(db: PoolClient, row: any, data: any) {
   if (!r) throw conflict();
   return r;
 }
-async function emit(
+export async function emitWorkItemEvent(
   db: PoolClient,
   row: any,
   type: "work.created" | "work.assigned",
@@ -167,7 +167,7 @@ async function emit(
   if (!key) throw new HttpError(503, "Work-event signing is not configured.");
   const now = Date.now(),
     payload = {
-      workItem: view(row).workItem,
+      workItem: workItemView(row).workItem,
       autoStart: row.data.autoStart === true,
     };
   const event = workEvent.parse({
@@ -275,8 +275,8 @@ export async function createWorkItem(u: string, w: string, raw: unknown) {
       reviewState: "pending",
       status: "open",
     });
-    const eventId = await emit(db, updated, "work.created");
-    return { ...view(updated), eventId };
+    const eventId = await emitWorkItemEvent(db, updated, "work.created");
+    return { ...workItemView(updated), eventId };
   });
 }
 export async function readWorkItem(u: string, w: string, id: string) {
@@ -286,7 +286,7 @@ export async function readWorkItem(u: string, w: string, id: string) {
     await membership(w, u, false, false, db);
     const row = await record(db, w, id);
     await checkRecordAccess(db, u, w, row.id);
-    return view(row);
+    return workItemView(row);
   });
 }
 export async function readWorkOutbox(
@@ -539,9 +539,9 @@ export async function transitionWorkItem(
     });
     const eventId =
       body.status === "assigned"
-        ? await emit(db, updated, "work.assigned")
+        ? await emitWorkItemEvent(db, updated, "work.assigned")
         : undefined;
-    return { ...view(updated), ...(eventId ? { eventId } : {}) };
+    return { ...workItemView(updated), ...(eventId ? { eventId } : {}) };
   });
 }
 // Authenticated CRM source operation. It records an approval reference only;
