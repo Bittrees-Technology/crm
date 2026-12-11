@@ -116,6 +116,8 @@ export async function saveRecordInTransaction(
   userId: string,
   w: string,
   input: unknown,
+  // Internal reviewed batch path only; never read this from API/MCP input.
+  context?: { reviewedVendorLink: true },
 ) {
   const body = z
     .object({
@@ -227,6 +229,25 @@ export async function saveRecordInTransaction(
         ).rows[0]?.data
       : undefined;
     const submitted = (input as any)?.data || {};
+    if (context?.reviewedVendorLink) {
+      if (role !== "owner" || body.kind !== "tasks" || !previous || previous.vendorResearch ||
+          previous.category !== "Vendor" || previous.status !== "Open" || previous.projectId ||
+          previous.source !== "AI research" || body.data.category !== "AI review" ||
+          body.data.projectId !== "849ce3b6-614f-4512-b18c-2ec1871eaec0" || !body.data.vendorResearch)
+        throw new HttpError(409, "Only an unlinked Open Vendor task may receive the reviewed vendor link.");
+      const before = recordSchema.parse(previous);
+      for (const key of Object.keys(before) as (keyof RecordData)[])
+        if (!["projectId", "category", "vendorResearch"].includes(key) && JSON.stringify(before[key]) !== JSON.stringify(body.data[key]))
+          throw new HttpError(409, "Vendor linking must preserve existing task fields.");
+    } else {
+      if (submitted.vendorResearch !== undefined && supplierSignature(submitted.vendorResearch) !== supplierSignature(previous?.vendorResearch ?? null))
+        throw new HttpError(403, "Vendor research scope requires the reviewed batch linker.");
+      if (previous?.vendorResearch) {
+        for (const key of ["projectId", "organizationId", "ownerId", "category", "name", "description", "website"] as const)
+          if (body.data[key] !== previous[key]) throw new HttpError(409, "Reviewed vendor research scope is immutable.");
+        body.data.vendorResearch = previous.vendorResearch;
+      }
+    }
     if (previous?.workId || Object.keys(workDataFields).some(k => submitted[k] !== undefined) || (workStatuses as readonly string[]).includes(body.data.status))
       throw new HttpError(409, "Use the governed work-item operation; legacy saves cannot alter work items.");
     if (submitted.publicContacts !== undefined && supplierSignature(submitted.publicContacts) !== supplierSignature(previous?.publicContacts ?? []))
@@ -395,6 +416,8 @@ export async function importRecords(userId: string, w: string, input: unknown) {
     throw new HttpError(403, "Public contact evidence requires the owner review import.");
   if (body.rows.some((r) => r.organizationStanding !== undefined))
     throw new HttpError(403, "Organization standing requires the owner review import.");
+  if (body.rows.some(r => r.vendorResearch !== undefined))
+    throw new HttpError(403, "Vendor research scope requires the reviewed batch linker.");
   return transaction(async (db) => {
     await membership(w, userId, true, false, db);
     await db.query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE", [w]);
