@@ -76,12 +76,37 @@ export const workEvidence = z.strictObject({
   at: z.iso.datetime({ offset: true }),
   source: z.enum(["crm", "workflow", "ai", "mcp", "roles"]),
 });
-export const sourceRef = z.strictObject({
-  kind: z.literal("task"),
-  id: z.uuid(),
-  revision: z.int().positive(),
-  projectId: z.uuid(),
+const sourceUrl = z.url({ protocol: /^https$/ }).refine((v) => {
+  const u = new URL(v);
+  return !u.username && !u.password;
 });
+export const sourceRef = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("task"),
+    id: z.uuid(),
+    revision: z.int().positive(),
+    projectId: z.uuid(),
+  }),
+  z.strictObject({
+    kind: z.literal("index-correction"),
+    id: z.uuid(),
+    siteId: z.string().regex(/^[a-z0-9-]{1,80}$/),
+    pageUrl: sourceUrl,
+    contentRevision: hex,
+    sourceUrl,
+  }),
+  z.strictObject({
+    kind: z.literal("agent-task"),
+    id: z.uuid(),
+    projectId: z.uuid(),
+    sourceUrl,
+  }),
+  z.strictObject({
+    kind: z.literal("research-contribution"),
+    id: z.uuid(),
+    publicationId: z.uuid(),
+  }),
+]);
 export const reviewState = z.enum(["pending", "accepted", "rejected"]);
 export const workDefinition = z
   .strictObject({

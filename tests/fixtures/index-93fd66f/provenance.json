@@ -1,0 +1,10 @@
+{
+  "repository": "Bittrees-Technology/index",
+  "revision": "93fd66f73b1aee6459b50c056bd7ed9544110e2e",
+  "files": {
+    "lib/work-event.mjs": "a02e7ae53cba7d0e4b13e525a9a22729729c78cdfb4df0c7cb2bb1e4e04a9482",
+    "lib/correction-work-item.mjs": "edcea9dbe96bbb23ededb648d663e2916bc4cec28a68b3b865a280647ca1df06",
+    "lib/correction-work-source.mjs": "6b253a10b9e42b8267a9ae2afc248d815127f23114c3be9da2d45378a760774f",
+    "shared/roles-administration/signed-action.mjs": "880637ce1d55ac606562c42843e6fca8ab90e96583381a2d3409c670ba8b1088"
+  }
+}
