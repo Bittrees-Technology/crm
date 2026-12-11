@@ -370,10 +370,10 @@ export async function intakeSourceWork(raw: unknown) {
         "SELECT set_config('crm.work_item_write','source-intake-v1',true)",
       );
       const row = (
-        await db.query("UPDATE records SET data=$1 WHERE id=$2 RETURNING *", [
-          data,
-          taskId,
-        ])
+        await db.query(
+          "UPDATE records SET data=$1 WHERE id=$2 RETURNING records.*,(SELECT work_revision FROM crm_work_items WHERE task_id=records.id) AS work_revision",
+          [data, taskId],
+        )
       ).rows[0];
       const assignedEventId = await emitWorkItemEvent(db, row, "work.assigned");
       const response = {

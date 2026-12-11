@@ -15,6 +15,7 @@ import { schema } from "../lib/db";
 import { recordSchema } from "../lib/model";
 import { workItemSchema } from "../lib/work-item-schema";
 import { workSourceSchema } from "../lib/work-source-schema";
+import { workRevisionSchema } from "../lib/work-revision-schema";
 import { canonical, digest, verifyWorkEvent } from "../lib/work-item-crypto";
 import { sourceWorkItem } from "../lib/work-source-intake";
 import { createCorrectionPilot } from "./fixtures/index-93fd66f/lib/correction-work-source.mjs";
@@ -60,7 +61,8 @@ before(async () => {
   await db.query(schema);
   await db.query(workItemSchema);
   await db.query(workSourceSchema);
-  await db.query(workSourceSchema);
+  await db.query(workRevisionSchema);
+  await db.query(workRevisionSchema);
   Object.assign(process.env, {
     CRM_WORK_ITEMS_ENABLED: "1",
     CRM_WORK_SOURCE_INTAKE_ENABLED: "1",
@@ -272,6 +274,7 @@ test("real Index v1.1 signed input creates exactly revision-1 assigned CRM work 
   const result = await response.json();
   assert.equal(result.workItem.workId, packet.event.workId);
   assert.equal(result.workItem.revision, 1);
+  assert.equal(result.recordVersion, 1);
   assert.equal(result.workItem.status, "assigned");
   assert.deepEqual(result.workItem.evidence, []);
   assert.equal(result.workItem.reviewState, "pending");
@@ -483,6 +486,7 @@ test("source cannot assert completion/review/evidence or dilute high-risk review
   const result = await (await post(sign(event))).json();
   assert.equal(result.workItem.status, "assigned");
   assert.equal(result.workItem.revision, 1);
+  assert.equal(result.recordVersion, 1);
   assert.deepEqual(result.workItem.evidence, []);
   assert.equal(result.workItem.reviewState, "pending");
 });

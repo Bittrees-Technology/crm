@@ -15,8 +15,8 @@ BEGIN
   RAISE EXCEPTION 'Work-item identity is not source registered.' USING ERRCODE='23514';
  END IF;
  IF OLD.data ? 'workId' THEN
-  IF (OLD.data->'workId',OLD.data->'workflowId',OLD.data->'workflowRevision',OLD.data->'requiredRole',OLD.data->'acceptanceCriteria')
-   IS DISTINCT FROM (NEW.data->'workId',NEW.data->'workflowId',NEW.data->'workflowRevision',NEW.data->'requiredRole',NEW.data->'acceptanceCriteria') THEN
+  IF (OLD.data->'workId',OLD.data->'workflowId',OLD.data->'workflowRevision',OLD.data->'requiredRole',OLD.data->'acceptanceCriteria',OLD.data->'sourceRef',OLD.data->'riskClass',OLD.data->'reviewMode')
+   IS DISTINCT FROM (NEW.data->'workId',NEW.data->'workflowId',NEW.data->'workflowRevision',NEW.data->'requiredRole',NEW.data->'acceptanceCriteria',NEW.data->'sourceRef',NEW.data->'riskClass',NEW.data->'reviewMode') THEN
    RAISE EXCEPTION 'Pinned work-item identity, workflow and criteria are immutable.' USING ERRCODE='23514';
   END IF;
   IF EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(OLD.data->'evidence','[]'::jsonb)) WITH ORDINALITY e(value,ordinality)
@@ -30,7 +30,9 @@ BEGIN
  IF NEW.data->>'status'='done' AND NOT EXISTS(
   SELECT 1 FROM crm_work_item_decisions c JOIN crm_work_item_decisions v ON v.work_id=c.work_id AND v.work_revision=c.work_revision
    AND v.run_id=c.run_id AND v.result_digest=c.result_digest AND v.evidence_digest=c.evidence_digest
-  WHERE c.work_id=(NEW.data->>'workId')::uuid AND c.work_revision=OLD.version AND c.kind='completion' AND v.kind='validation'
+  WHERE c.work_id=(NEW.data->>'workId')::uuid AND c.work_revision=(SELECT work_revision FROM crm_work_items WHERE work_id=(NEW.data->>'workId')::uuid)
+   AND c.record_version=OLD.version AND v.record_version=OLD.version
+   AND (c.envelope->'event'->>'workRevision')::int=c.work_revision AND (v.envelope->'event'->>'workRevision')::int=v.work_revision AND c.kind='completion' AND v.kind='validation'
    AND v.decision='accepted' AND v.validator_principal<>v.generator_principal
    AND c.valid_until>clock_timestamp() AND v.valid_until>clock_timestamp()) THEN
   RAISE EXCEPTION 'Current completion and independent accepted validation are required.' USING ERRCODE='23514';
@@ -43,7 +45,7 @@ END $$;
 export const workItemSchema = `
 CREATE TABLE IF NOT EXISTS crm_work_items(
  work_id uuid PRIMARY KEY, task_id uuid NOT NULL UNIQUE REFERENCES records(id) ON DELETE RESTRICT,
- workspace_id uuid NOT NULL REFERENCES workspaces(id), created_at timestamptz NOT NULL DEFAULT now()
+ workspace_id uuid NOT NULL REFERENCES workspaces(id), work_revision int NOT NULL DEFAULT 1 CHECK(work_revision>0), created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS crm_work_item_operations(
  workspace_id uuid NOT NULL REFERENCES workspaces(id), actor_id uuid NOT NULL REFERENCES users(id),
@@ -56,14 +58,14 @@ CREATE TABLE IF NOT EXISTS crm_work_item_outbox(
  created_at timestamptz NOT NULL DEFAULT now(), UNIQUE(work_id,work_revision,event_type)
 );
 CREATE TABLE IF NOT EXISTS crm_work_human_approvals(
- approval_ref uuid PRIMARY KEY, work_id uuid NOT NULL REFERENCES crm_work_items(work_id), work_revision int NOT NULL,
+ record_version int NOT NULL CHECK(record_version>0), approval_ref uuid PRIMARY KEY, work_id uuid NOT NULL REFERENCES crm_work_items(work_id), work_revision int NOT NULL,
  validator_id text NOT NULL, validator_revision int NOT NULL, principal text NOT NULL, generator_principal text NOT NULL,
  tuple_digest text NOT NULL, decision text NOT NULL CHECK(decision IN ('accepted','rejected')), criteria_digest text NOT NULL,
  approved_at timestamptz NOT NULL DEFAULT clock_timestamp(), expires_at timestamptz NOT NULL,
  UNIQUE(work_id,work_revision,validator_id,validator_revision)
 );
 CREATE TABLE IF NOT EXISTS crm_work_item_decisions(
- work_id uuid NOT NULL REFERENCES crm_work_items(work_id), work_revision int NOT NULL,
+ record_version int NOT NULL CHECK(record_version>0), work_id uuid NOT NULL REFERENCES crm_work_items(work_id), work_revision int NOT NULL,
  kind text NOT NULL CHECK(kind IN ('completion','validation')), validator_id text NOT NULL DEFAULT '', validator_revision int NOT NULL DEFAULT 0,
  decision_digest text NOT NULL, envelope jsonb NOT NULL, run_id uuid NOT NULL, result_digest text NOT NULL, evidence_digest text NOT NULL,
  decision text, validator_principal text, generator_principal text, valid_until timestamptz NOT NULL,
