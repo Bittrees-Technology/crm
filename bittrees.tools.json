@@ -9,13 +9,14 @@
       "transport": "mcp",
       "endpoint": "https://crm.bittrees.org/api/integrations/datasets/mcp",
       "verification": "source-inspected",
-      "source": "https://github.com/Bittrees-Technology/crm/blob/ab14fc9b89a6c6445159d8bbbbf0df724895b0b7/lib/project-automation.ts",
+      "source": "https://github.com/Bittrees-Technology/crm/blob/main/lib/project-automation.ts",
       "operations": {
         "read": [
           "projects.list",
           "project.read",
           "tasks.inventory",
           "tasks.list",
+          "tasks.vendor",
           "dataset.read",
           "qualification.context",
           "dataset.schema",
@@ -42,7 +43,7 @@
           "tasks.import_source"
         ]
       },
-      "boundary": "Dataset and current project grants required. Inventory reads owner-assigned ordinary and AI tasks directly linked to a connected project, with pagination and eligibility reasons. Claim/finish cover AI draft/review tasks only. Unassigned supplier confirmations need separate preparation. Completion saves a note and finishes only the claimed task. Ordinary Agent backlog import requires a separately approved per-project source-site mapping and a current owner connection. Preserves CRM completion, assignment and scheduling; conflicts on edits and version changes. No deletions or authority grants."
+      "boundary": "Dataset and current project grants required. Inventory reads owner-assigned ordinary and AI tasks directly linked to a connected project, with pagination and eligibility reasons. Vendor reads expose only validated owner-assigned AI review vendor metadata; exact vendor claims require matching task ID and version. Claim/finish cover AI draft/review tasks only. Unassigned supplier confirmations need separate preparation. Completion saves a note and finishes only the claimed task. Ordinary Agent backlog import requires a separately approved per-project source-site mapping and a current owner connection. Preserves CRM completion, assignment and scheduling; conflicts on edits and version changes. No deletions or authority grants."
     },
     {
       "projectId": "crm",

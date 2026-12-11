@@ -7,6 +7,7 @@ const reads = new Set([
   "projects.list",
   "project.read",
   "tasks.list",
+  "tasks.vendor",
   "tasks.inventory",
 ]);
 /** Polling must not spend the mutation budget used to save research and tasks. */

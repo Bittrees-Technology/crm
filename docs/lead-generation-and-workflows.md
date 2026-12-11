@@ -90,3 +90,5 @@ Standing research assignments have no daily batch limit. They retain a maximum o
 ## Connected local AI task changes
 
 Dataset MCP adds `tasks.list` and `tasks.update` alongside creation, claiming and completion. The current project task permission is required on every call. Listing and editing cover the connection owner's AI draft/review tasks only. Updates require task ID, current version and operation ID, and preserve project, owner, sharing and links. Fields are name, description, AI draft/review mode, due date and Open/Done status. CRM rejects stale updates and changed claimed tasks; clients retain drafts and reuse operation IDs for exact retries.
+
+Vendor research workers use the read-only `tasks.vendor` page and additive exact `tasks.claim` selector documented in [Vendor task contract](vendor-task-contract.md). Existing `tasks.list`, legacy claims, and `tasks.finish` retain their contracts.
