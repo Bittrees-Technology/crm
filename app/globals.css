@@ -300,6 +300,8 @@ small {
   padding: 28px 16px 16px;
   display: flex;
   flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .sidebar .brand {
   padding-left: 7px;
@@ -309,8 +311,34 @@ small {
 .sidebar .brand-mark {
   background: #28543c;
 }
+.product-switcher {
+  margin-top: 16px;
+}
+.product-switcher summary {
+  cursor: pointer;
+  list-style: none;
+  font-weight: 600;
+}
+.product-switcher summary::-webkit-details-marker {
+  display: none;
+}
+.product-switcher[open] summary svg {
+  transform: rotate(180deg);
+}
+.product-switcher nav {
+  padding-left: 12px;
+}
+.product-switcher .nav-item {
+  justify-content: space-between;
+  min-height: 44px;
+  text-decoration: none;
+}
+.product-switcher .nav-item:focus-visible {
+  outline: 2px solid #ace2b9;
+  outline-offset: 1px;
+}
 .workspace-select {
-  margin: 35px 0 31px;
+  margin: 10px 0 22px;
   display: flex;
   flex-direction: row;
   align-items: center;

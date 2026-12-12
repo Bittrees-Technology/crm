@@ -6,6 +6,7 @@ import {
   type ContactAvailability,
 } from "@/lib/contact-availability";
 import { ContactMethodsEditor } from "../components/contact-methods";
+import { ProductSwitcher } from "../components/product-switcher";
 import { RecordProfile, RelatedRecords } from "../components/record-profile";
 import { ContactResearchImport } from "../components/contact-research";
 import { StandingImport } from "../components/standing-import";
@@ -736,6 +737,8 @@ export default function App() {
   const [inviteKind, setInviteKind] = useState<"email" | "wallet">("email");
   const [inviteScope, setInviteScope] = useState<string[] | null>(null);
   const [reauth, setReauth] = useState(false);
+  const productSummary = useRef<HTMLElement>(null);
+  const mobileMenu = useRef<HTMLButtonElement>(null);
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
   useEffect(() => {
@@ -745,13 +748,19 @@ export default function App() {
     window.addEventListener("crm-session-expired", expired);
     return () => window.removeEventListener("crm-session-expired", expired);
   }, [me, demo]);
+  function closeNavigation() {
+    setMobile(false);
+    mobileMenu.current?.focus();
+  }
   useEffect(() => {
+    if (!mobile) return;
+    productSummary.current?.focus();
     const escape = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMobile(false);
+      if (e.key === "Escape") closeNavigation();
     };
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
-  }, []);
+  }, [mobile]);
   const [inviteRevision, setInviteRevision] = useState(0),
     [inviteInfo, setInviteInfo] = useState<{
       scope_ids: string[] | null;
@@ -1335,11 +1344,12 @@ export default function App() {
           data-insights="close-navigation"
           className="mobile-backdrop"
           aria-label="Close navigation"
-          onClick={() => setMobile(false)}
+          onClick={closeNavigation}
         />
       )}
-      <aside className={"sidebar " + (mobile ? "open" : "")}>
+      <aside id="workspace-sidebar" className={"sidebar " + (mobile ? "open" : "")}>
         <Brand />
+        <ProductSwitcher summaryRef={productSummary} />
         <label className="workspace-select">
           <span className="workspace-icon">
             {initials(
@@ -1362,7 +1372,7 @@ export default function App() {
           <ChevronDown size={14} />
         </label>
         <div className="nav-label">WORKSPACE</div>
-        <nav>
+        <nav aria-label="Workspace">
           {(
             [
               "today",
@@ -1447,9 +1457,12 @@ export default function App() {
       <div className="main">
         <header className="topbar">
           <button
+            ref={mobileMenu}
             data-insights="toggle-navigation"
             className="icon-button mobile-menu"
             onClick={() => setMobile(!mobile)}
+            aria-controls="workspace-sidebar"
+            aria-expanded={mobile}
             aria-label="Toggle navigation"
           >
             <Menu size={20} />
