@@ -467,6 +467,13 @@ async function handle(req: NextRequest) {
       );
     if (path === "datasets/projects/permissions" && req.method === "POST")
       return json(await configureProject(user.id, body));
+    if (path === "datasets/connection" && req.method === "GET")
+      return json(
+        await datasets.datasetConnectionStatus(
+          user.id,
+          req.nextUrl.searchParams.get("id") || "",
+        ),
+      );
     if (path === "datasets/connect" && req.method === "POST")
       return json(await datasets.datasetConnect(user.id, body));
     if (path === "datasets/import" && req.method === "POST")

@@ -1,8 +1,15 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { DraftEntry } from "@/lib/lead-drafts";
 import DatasetPanel from "./dataset-panel";
 import { api, readDraft } from "./lead-api";
+import {
+  type ListSummary,
+  listSuffixes,
+  pageSize,
+  pickLists,
+  statusLabels,
+} from "./private-list-picker";
 type Draft = {
   id: string;
   name: string;
@@ -10,8 +17,130 @@ type Draft = {
   entries: DraftEntry[];
   shared_search_id: string | null;
 };
+function entryCount(count: number) {
+  return `${count.toLocaleString()} ${count === 1 ? "entry" : "entries"}`;
+}
+
+const initialPicker = {
+  query: "",
+  status: "all",
+  sort: "recent",
+  limit: pageSize,
+};
+
+function ListPicker({
+  lists,
+  suffixes,
+  selected,
+  disabled,
+  onSelect,
+}: {
+  lists: ListSummary[];
+  suffixes: Map<string, string>;
+  selected?: string;
+  disabled: boolean;
+  onSelect: (id: string) => void;
+}) {
+  const [picker, setPicker] = useState(initialPicker);
+  const { visible, total } = useMemo(
+    () => pickLists(lists, picker),
+    [lists, picker],
+  );
+  const drafts = lists.filter((l) => l.status === "private").length;
+  function change(values: Partial<typeof picker>) {
+    setPicker({ ...picker, ...values, limit: pageSize });
+  }
+  return (
+    <>
+      <p className="private-list-summary">
+        {lists.length} {lists.length === 1 ? "list" : "lists"} ·{" "}
+        {entryCount(lists.reduce((n, list) => n + list.count, 0))} · {drafts}{" "}
+        {drafts === 1 ? "draft" : "drafts"} ·{" "}
+        {lists.filter((l) => l.status === "reviewed").length} reviewed ·{" "}
+        {lists.filter((l) => l.status === "expired").length} expired
+      </p>
+      <div className="private-list-filters">
+        <label>
+          Search by name
+          <input
+            type="search"
+            value={picker.query}
+            onChange={(e) => change({ query: e.target.value })}
+          />
+        </label>
+        <label>
+          Status
+          <select
+            value={picker.status}
+            onChange={(e) => change({ status: e.target.value })}
+          >
+            <option value="all">All</option>
+            <option value="private">Private draft</option>
+            <option value="reviewed">Reviewed</option>
+            <option value="expired">Review expired</option>
+            <option value="shared">Shared</option>
+          </select>
+        </label>
+        <label>
+          Sort
+          <select
+            value={picker.sort}
+            onChange={(e) => change({ sort: e.target.value })}
+          >
+            <option value="recent">Recently updated</option>
+            <option value="name">Name</option>
+            <option value="count">Entry count</option>
+          </select>
+        </label>
+      </div>
+      <p aria-live="polite">
+        {total
+          ? `Showing ${visible.length} of ${total}`
+          : "No lists match these filters"}
+      </p>
+      {!total ? (
+        <button className="button" onClick={() => setPicker(initialPicker)}>
+          Clear filters
+        </button>
+      ) : (
+        <div className="private-list-results">
+          {visible.map((list) => (
+            <button
+              key={list.id}
+              className="button private-list-row"
+              disabled={disabled}
+              aria-pressed={selected === list.id}
+              aria-labelledby={`list-name-${list.id}`}
+              aria-describedby={`list-info-${list.id}`}
+              onClick={() => onSelect(list.id)}
+            >
+              <span id={`list-name-${list.id}`}>
+                {list.name}
+                {suffixes.has(list.id) && ` #${suffixes.get(list.id)}`}
+              </span>
+              <span id={`list-info-${list.id}`}>
+                {entryCount(list.count)} · {statusLabels[list.status]}
+              </span>
+            </button>
+          ))}
+          {visible.length < total && (
+            <button
+              className="button"
+              onClick={() =>
+                setPicker({ ...picker, limit: picker.limit + pageSize })
+              }
+            >
+              Show more
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
 export default function PrivateLists({ onShared }: { onShared: () => void }) {
-  const [lists, setLists] = useState<any[]>([]),
+  const [lists, setLists] = useState<ListSummary[]>([]),
     [draft, setDraft] = useState<Draft | null>(null),
     [entry, setEntry] = useState<DraftEntry | null>(null),
     [targets, setTargets] = useState<any[]>([]);
@@ -22,8 +151,18 @@ export default function PrivateLists({ onShared }: { onShared: () => void }) {
     [error, setError] = useState(""),
     [message, setMessage] = useState("");
   const target = targets.find((t) => t.id === workspace);
+  const suffixes = useMemo(() => listSuffixes(lists), [lists]);
+  const section = useRef<HTMLElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  function showDetail() {
+    heading.current?.focus({ preventScroll: true });
+    heading.current?.scrollIntoView({ block: "start" });
+  }
+  useEffect(showDetail, [draft?.id]);
   async function load() {
-    setLists(await api("leads/drafts"));
+    const nextLists: ListSummary[] = await api("leads/drafts");
+    setLists(nextLists);
+    return nextLists;
   }
   async function act(fn: () => Promise<void>) {
     setBusy(true);
@@ -38,19 +177,42 @@ export default function PrivateLists({ onShared }: { onShared: () => void }) {
     }
   }
   useEffect(() => {
-    void act(load);
+    void act(async () => {
+      const nextLists = await load();
+      const selected = new URLSearchParams(location.search).get("dataset");
+      if (selected && nextLists.some((list) => list.id === selected))
+        await open(selected);
+    });
   }, []);
   async function open(id: string) {
-    setEntry(null);
-    setWorkspace("");
-    setProject("");
-    setOwner("");
     const [d, t] = await Promise.all([
       readDraft(id),
       api("leads/share-targets"),
     ]);
+    setEntry(null);
+    setWorkspace("");
+    setProject("");
+    setOwner("");
     setDraft(d);
     setTargets(t);
+  }
+  function canLeave() {
+    return (
+      !draft ||
+      draft.name === lists.find((l) => l.id === draft.id)?.name ||
+      confirm("Leave without saving the list name?")
+    );
+  }
+  function backToLists() {
+    if (!canLeave()) return;
+    const destination =
+      section.current?.querySelector<HTMLButtonElement>(
+        '.private-list-row[aria-pressed="true"]',
+      ) ??
+      section.current?.querySelector<HTMLInputElement>('input[type="search"]');
+    setDraft(null);
+    destination?.focus({ preventScroll: true });
+    destination?.scrollIntoView({ block: "center" });
   }
   async function save(d: Draft) {
     const baseline =
@@ -90,7 +252,7 @@ export default function PrivateLists({ onShared }: { onShared: () => void }) {
     });
   }
   return (
-    <section className="integration-card">
+    <section ref={section} className="integration-card">
       <h2>My private research lists</h2>
       <p>
         Add people, organizations and projects yourself, without an AI
@@ -103,76 +265,74 @@ export default function PrivateLists({ onShared }: { onShared: () => void }) {
           {error}
         </p>
       )}
-      {message && <p role="status">{message}</p>}
-      <button
-        className="button primary"
-        disabled={busy || !!entry}
-        onClick={() =>
-          void act(async () => {
-            if (
-              draft &&
-              !confirm("Open a new list? Save any list-name changes first.")
-            )
-              return;
-            const d = {
-              id: crypto.randomUUID(),
-              name: "Untitled investor list",
-              entries: [],
-              version: 0,
-              shared_search_id: null,
-            };
-            await save(d);
-            await open(d.id);
-          })
-        }
-      >
-        New private list
-      </button>
-      <button
-        className="button"
-        disabled={busy}
-        onClick={() =>
-          void act(async () => {
-            if (
-              draft &&
-              (entry ||
-                draft.name !== lists.find((l) => l.id === draft.id)?.name) &&
-              !confirm("Reload saved data and discard unsaved changes?")
-            )
-              return;
-            if (draft) await open(draft.id);
-            await load();
-            setMessage("Private lists refreshed.");
-          })
-        }
-      >
-        Refresh private lists
-      </button>
-      {!draft &&
-        lists.map((l) => (
-          <article key={l.id}>
-            <button
-              className="button"
-              disabled={busy}
-              onClick={() => void act(() => open(l.id))}
-            >
-              {l.name}
-            </button>
-            <p>
-              {l.count} entries ·{" "}
-              {{
-                private: "Private draft",
-                awaiting_review: "Awaiting owner review",
-                reviewed: "Reviewed",
-                withdrawn: "Submission closed",
-                expired: "Review expired",
-                unavailable: "Destination removed",
-              }[l.status as string] || "Private draft"}
-            </p>
-          </article>
-        ))}
+      {!draft && message && <p role="status">{message}</p>}
+      {!busy && !error && !lists.length && <p>No private research lists yet</p>}
+      <div className="private-list-actions">
+        <button
+          className="button primary"
+          disabled={busy || !!entry}
+          onClick={() =>
+            void act(async () => {
+              if (
+                draft &&
+                !confirm("Open a new list? Save any list-name changes first.")
+              )
+                return;
+              const d = {
+                id: crypto.randomUUID(),
+                name: "Untitled investor list",
+                entries: [],
+                version: 0,
+                shared_search_id: null,
+              };
+              await save(d);
+              await open(d.id);
+            })
+          }
+        >
+          New private list
+        </button>
+        <button
+          className="button"
+          disabled={busy}
+          onClick={() =>
+            void act(async () => {
+              if (
+                draft &&
+                (entry ||
+                  draft.name !== lists.find((l) => l.id === draft.id)?.name) &&
+                !confirm("Reload saved data and discard unsaved changes?")
+              )
+                return;
+              if (draft) await open(draft.id);
+              await load();
+              setMessage("Private lists refreshed.");
+            })
+          }
+        >
+          Refresh private lists
+        </button>
+      </div>
+      {lists.length > 0 && (
+        <ListPicker
+          lists={lists}
+          suffixes={suffixes}
+          selected={draft?.id}
+          disabled={busy || !!entry}
+          onSelect={(id) => {
+            if (id === draft?.id) return showDetail();
+            if (canLeave()) void act(() => open(id));
+          }}
+        />
+      )}
       {draft && (
         <div>
+          <h3 ref={heading} tabIndex={-1} className="private-list-heading">
+            {draft.name || lists.find((l) => l.id === draft.id)?.name}
+            {suffixes.has(draft.id) && ` #${suffixes.get(draft.id)}`} ·{" "}
+            {entryCount(draft.entries.length)}
+          </h3>
+          {message && <p role="status">{message}</p>}
           <DatasetPanel
             key={draft.id}
             draft={draft}
@@ -561,6 +721,7 @@ export default function PrivateLists({ onShared }: { onShared: () => void }) {
                   copyVersion: draft.version,
                 });
                 await open(copy.id);
+                await load();
               })
             }
           >
@@ -569,14 +730,7 @@ export default function PrivateLists({ onShared }: { onShared: () => void }) {
           <button
             className="button"
             disabled={busy || !!entry}
-            onClick={() => {
-              if (
-                draft.name !== lists.find((l) => l.id === draft.id)?.name &&
-                !confirm("Leave without saving the list name?")
-              )
-                return;
-              setDraft(null);
-            }}
+            onClick={backToLists}
           >
             Back to private lists
           </button>{" "}
