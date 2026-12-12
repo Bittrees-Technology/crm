@@ -2613,3 +2613,70 @@ td,
     grid-template-columns: 1fr;
   }
 }
+
+.ai-actions,
+.ai-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ai-records {
+  max-height: 18rem;
+  overflow: auto;
+  padding-block: 4px;
+}
+.ai-records .checkbox-label {
+  min-height: 44px;
+  padding-inline: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.ai-records .checkbox-label:has(:checked) {
+  background: var(--soft);
+}
+.ai-connection {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.ai-connection summary {
+  cursor: pointer;
+  padding-block: 6px;
+}
+.ai-badges {
+  margin-top: 8px;
+}
+.ai-badges .badge {
+  font-size: 13px;
+  font-weight: 600;
+}
+.ai-facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 16px;
+  font-size: 15px;
+}
+.ai-facts dt {
+  color: var(--muted);
+}
+.ai-facts dd {
+  margin: 0;
+}
+.ai-writes {
+  display: grid;
+  gap: 12px;
+  margin-block: 16px;
+  padding: 16px;
+  border-radius: 8px;
+  background: var(--canvas);
+}
+.ai-writes h3,
+.ai-writes fieldset {
+  margin: 0;
+}
+.ai-writes [role="status"]:empty {
+  display: none;
+}
+.button.ai-revoke {
+  color: var(--danger);
+  border-color: #edc9c2;
+}

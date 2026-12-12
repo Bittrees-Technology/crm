@@ -1714,7 +1714,22 @@ test("AI selected-record grants enforce PKCE, privacy, current membership and re
     await assert.rejects(
       ai.read(granted.token, { recordIds: ids, subjectId: stranger }),
     );
-    assert.equal((await ai.connections(actor))[0].last_used_at !== null, true);
+    const [connection] = await ai.connections(actor);
+    assert.ok(connection.last_used_at);
+    assert.ok(connection.created_at);
+    assert.deepEqual(
+      connection.records,
+      ids.map((id, i) => ({
+        id,
+        kind: kinds[i],
+        name: "Selected " + kinds[i],
+      })),
+    );
+    assert.equal(connection.write_permission, null);
+    assert.doesNotMatch(
+      JSON.stringify(connection),
+      /PRIVATE_OWNER_NOTE_SENTINEL|HIDDEN_REFERENCE_SENTINEL|token_hash|code_hash|challenge/,
+    );
     assert.deepEqual(await ai.connections(stranger), []);
     await assert.rejects(
       ai.revoke(stranger, granted.grantId),
@@ -1760,6 +1775,17 @@ test("AI selected-record grants enforce PKCE, privacy, current membership and re
         .length,
       1,
     );
+    assert.equal((await ai.connections(reader))[0].records[0].name, "Readable");
+    await pool().query("UPDATE records SET archived_at=now() WHERE id=$1", [
+      readable,
+    ]);
+    assert.deepEqual((await ai.connections(reader))[0].records, []);
+    assert.ok(
+      !(await ai.choices(reader, w)).items.some((r) => r.id === readable),
+    );
+    await pool().query("UPDATE records SET archived_at=NULL WHERE id=$1", [
+      readable,
+    ]);
     await pool().query("UPDATE records SET visibility_ids=$2 WHERE id=$1", [
       readable,
       [actor],
@@ -1768,6 +1794,7 @@ test("AI selected-record grants enforce PKCE, privacy, current membership and re
       ai.read(readGrant.token, { recordIds: [readable] }),
       (e: any) => e.status === 404,
     );
+    assert.deepEqual((await ai.connections(reader))[0].records, []);
     await pool().query("UPDATE records SET visibility_ids=NULL WHERE id=$1", [
       readable,
     ]);
@@ -1779,6 +1806,9 @@ test("AI selected-record grants enforce PKCE, privacy, current membership and re
       ai.read(readGrant.token, { recordIds: [readable] }),
       (e: any) => e.status === 404,
     );
+    const [lostAccess] = await ai.connections(reader);
+    assert.deepEqual(lostAccess.records, []);
+    assert.deepEqual(lostAccess.record_ids, [readable]);
     // Disconnect reduces only the bearer grant, even after membership loss/expiry or feature shutdown.
     await pool().query(
       "UPDATE ai_grants SET expires_at=now()-interval '1 second' WHERE id=$1",
@@ -1937,6 +1967,16 @@ test("AI writes require separate consent and exact source-user review, preserve 
       kinds: ["notes"],
       expiresInDays: 1,
     });
+    const [withWrites] = await ai.connections(actor);
+    assert.deepEqual(withWrites.actions, ["read"]);
+    assert.equal(withWrites.write_permission?.target_id, target);
+    assert.deepEqual(withWrites.write_permission?.kinds, ["notes"]);
+    assert.ok(withWrites.write_permission?.expires_at);
+    assert.deepEqual(Object.keys(withWrites.write_permission!).sort(), [
+      "expires_at",
+      "kinds",
+      "target_id",
+    ]);
     await assert.rejects(
       writes.prepare(g.token, { ...payload, kind: "tasks" }),
       (e: any) => e.status === 403,
@@ -2158,6 +2198,16 @@ test("AI writes require separate consent and exact source-user review, preserve 
       (e: any) => e.status === 409,
     );
     await writes.revokeWrites(actor, g.grantId);
+    const grants = await ai.connections(actor);
+    assert.equal(
+      grants.find((row) => row.id === g.grantId)?.write_permission,
+      null,
+    );
+    assert.deepEqual(
+      grants.find((row) => row.id === reconnect.grantId)?.write_permission
+        ?.kinds,
+      ["notes"],
+    );
     await assert.rejects(
       writes.prepare(g.token, { ...payload, operationId: randomUUID() }),
       (e: any) => e.status === 403,

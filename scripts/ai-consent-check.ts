@@ -36,9 +36,26 @@ export async function checkAiConsent(
   page.on("console", onConsole);
 
   try {
+    const session = Promise.withResolvers<void>();
+    await page.route(
+      "**/api/me",
+      async (route) => {
+        await session.promise;
+        await route.continue();
+      },
+      { times: 1 },
+    );
     const response = await page.goto(
       origin + "/connect/ai?challenge=" + challenge,
     );
+    try {
+      await expect(page.getByRole("status")).toContainText(
+        "Loading your CRM account",
+      );
+      await expect(page.getByText(/Sign in to CRM/)).toHaveCount(0);
+    } finally {
+      session.resolve();
+    }
     assert.match(response!.headers()["content-security-policy"], /nonce-/);
     await expect(
       page.getByRole("heading", { name: "Connect your local AI", exact: true }),
@@ -57,9 +74,21 @@ export async function checkAiConsent(
       );
       throw error;
     }
-    await page
-      .getByLabel("AI consent synthetic project · projects", { exact: true })
-      .check();
+    const search = page.getByLabel("Search by name or record type");
+    const choice = page.getByLabel("AI consent synthetic project · projects", {
+      exact: true,
+    });
+    await search.fill("PROJECTS");
+    await expect(choice).toBeVisible();
+    await search.fill("synthetic project");
+    await page.getByRole("button", { name: "Select all visible" }).click();
+    await expect(choice).toBeChecked();
+    await search.fill("no unrelated matches");
+    await expect(page.getByRole("status")).toContainText("1 of 100 selected");
+    await page.getByRole("button", { name: "Clear selection" }).click();
+    await search.clear();
+    await expect(choice).not.toBeChecked();
+    await choice.check();
     await page
       .getByRole("button", { name: "Review connection", exact: true })
       .click();
@@ -77,11 +106,22 @@ export async function checkAiConsent(
       .getByLabel("Connection code", { exact: true })
       .inputValue();
     assert.match(code, /^[a-f0-9]{64}$/);
+    await expect(page.getByRole("timer")).toContainText("Expires in");
+    await expect(page.getByRole("button", { name: "Copy code" })).toBeEnabled();
     const grant = await api(page, "integrations/ai/exchange", {
       code,
       verifier,
     });
     assert.deepEqual(grant.recordIds, [record.id]);
+    const connection = page.locator("details.ai-connection");
+    await expect(connection.locator("summary")).toContainText("No writes");
+    await connection.locator("summary").click();
+    await expect(
+      connection.getByText("AI consent synthetic project · projects"),
+    ).toBeVisible();
+    for (const field of ["Created", "Expires", "Last used"]) {
+      await expect(connection.getByText(field, { exact: true })).toBeVisible();
+    }
     await page
       .getByRole("button", { name: "Manage reviewed writes", exact: true })
       .click();
@@ -101,6 +141,9 @@ export async function checkAiConsent(
         exact: true,
       }),
     ).toBeVisible();
+    await expect(connection.locator("summary")).toContainText(
+      "Reviewed writes",
+    );
     const bearer = async (path: string, body: unknown) =>
       page.request.post(origin + "/api/integrations/ai/" + path, {
         headers: { Authorization: "Bearer " + grant.token },
@@ -145,6 +188,14 @@ export async function checkAiConsent(
     await expect(
       page.getByText("Exact synthetic review body", { exact: true }),
     ).toBeVisible();
+    await expect(
+      page.getByText(prepared.reviewId, { exact: true }),
+    ).toBeVisible();
+    await expect(page.getByText("Audience", { exact: true })).toBeVisible();
+    await expect(page.locator("time")).toHaveAttribute(
+      "datetime",
+      prepared.expiresAt,
+    );
     await page
       .getByRole("button", { name: "Approve exact proposal", exact: true })
       .click();
@@ -171,10 +222,35 @@ export async function checkAiConsent(
         { exact: true },
       ),
     ).toBeVisible();
-    await page
-      .getByRole("button", { name: "Revoke connection", exact: true })
+    await connection.locator("summary").click();
+    const revoke = page.getByRole("button", {
+      name: "Revoke connection",
+      exact: true,
+    });
+    await revoke.click();
+    await expect(connection.getByText(/will also end/)).toBeVisible();
+    await expect(
+      connection.getByText(record.id, { exact: false }).first(),
+    ).toBeVisible();
+    await connection.getByRole("button", { name: "Cancel" }).click();
+    assert.equal(
+      (await api(page, "integrations/ai/connections"))[0].revoked_at,
+      null,
+    );
+    page.once("dialog", (dialog) => void dialog.accept());
+    await connection
+      .getByRole("button", { name: "Revoke write permission" })
       .click();
-    await expect(page.getByText(/Revoked · Expires/)).toBeVisible();
+    await expect(connection.locator("summary")).toContainText("No writes");
+    assert.equal(
+      (await bearer("read", { recordIds: [record.id] })).status(),
+      200,
+    );
+    await revoke.click();
+    await connection
+      .getByRole("button", { name: "Confirm revoke connection" })
+      .click();
+    await expect(connection.locator("summary")).toContainText("Read revoked");
     assert.equal(
       (await api(page, "integrations/ai/connections"))[0].revoked_at !== null,
       true,
