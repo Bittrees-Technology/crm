@@ -1372,7 +1372,7 @@ export default function App() {
           <ChevronDown size={14} />
         </label>
         <div className="nav-label">WORKSPACE</div>
-        <nav aria-label="Workspace">
+        <nav aria-label="Workspace sections">
           {(
             [
               "today",
