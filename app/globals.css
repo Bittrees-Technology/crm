@@ -1193,6 +1193,17 @@ tbody tr:hover {
 .settings-form label {
   width: 100%;
 }
+.workspace-access {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 32px;
+  margin: 0;
+}
+.workspace-access dd {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
 .panel-pad {
   padding: 0 23px 23px;
 }
