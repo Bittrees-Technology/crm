@@ -1,33 +1,120 @@
 "use client";
 import { useEffect, useState } from "react";
 type Api = (path: string, body?: unknown, method?: string) => Promise<any>;
-export function WriteConsent({ grantId, api }: { grantId: string; api: Api }) {
-  const [options, setOptions] = useState<any>(null),
+export type WritePermission = {
+  target_id: string;
+  kinds: string[];
+  expires_at: string;
+};
+type Options = {
+  targets: { id: string; kind: string; name: string }[];
+  permission: (WritePermission & { revoked_at: string | null }) | null;
+};
+
+export function useExpired(expiresAt?: string) {
+  const [, refresh] = useState(0);
+  const deadline = expiresAt ? Date.parse(expiresAt) : 0;
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    function schedule() {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) refresh((n) => n + 1);
+      // A 30-day grant can exceed the browser's maximum timer delay.
+      else timer = setTimeout(schedule, Math.min(remaining, 2_147_483_647));
+    }
+    if (deadline) schedule();
+    return () => clearTimeout(timer);
+  }, [deadline]);
+  return !(deadline > Date.now());
+}
+
+export function WriteConsent({
+  grantId,
+  api,
+  permission,
+  destination,
+  disabled,
+  onBusy,
+  onPermissionChange,
+}: {
+  grantId: string;
+  api: Api;
+  permission: WritePermission | null;
+  destination: string;
+  disabled: boolean;
+  onBusy: (busy: boolean) => void;
+  onPermissionChange: (permission: WritePermission | null) => void;
+}) {
+  const [options, setOptions] = useState<Options | null>(null),
     [target, setTarget] = useState(""),
     [kinds, setKinds] = useState<string[]>([]),
     [days, setDays] = useState(1),
     [review, setReview] = useState(false),
-    [busy, setBusy] = useState(false),
+    [pending, setPending] = useState(false),
+    [status, setStatus] = useState(""),
     [error, setError] = useState("");
+  const busy = disabled || pending;
   const act = async (fn: () => Promise<void>) => {
-    setBusy(true);
+    setPending(true);
+    onBusy(true);
+    setStatus("");
     setError("");
     try {
       await fn();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not complete request.");
     } finally {
-      setBusy(false);
+      setPending(false);
+      onBusy(false);
     }
   };
   const load = async () => {
-    const data = await api("integrations/ai/writes/options?grantId=" + grantId);
+    const data: Options = await api(
+      "integrations/ai/writes/options?grantId=" + grantId,
+    );
     setOptions(data);
+    onPermissionChange(
+      data.permission &&
+        !data.permission.revoked_at &&
+        Date.parse(data.permission.expires_at) > Date.now()
+        ? data.permission
+        : null,
+    );
     setTarget(data.permission?.target_id ?? data.targets[0]?.id ?? "");
   };
   return (
-    <section>
-      <h4>Optional reviewed writes</h4>
+    <section className="ai-writes">
+      <h3>Optional reviewed writes</h3>
+      <div role="status">{pending ? "Updating write settings…" : status}</div>
+      {permission && (
+        <button
+          className="button ai-revoke"
+          disabled={busy}
+          onClick={() => {
+            if (
+              !confirm(
+                "Revoke reviewed writes for " +
+                  permission.kinds.join(" and ") +
+                  " under " +
+                  destination +
+                  " (" +
+                  permission.target_id +
+                  ")? Read access stays unchanged. Published records remain in CRM.",
+              )
+            )
+              return;
+            void act(async () => {
+              await api("integrations/ai/writes/revoke", { grantId });
+              onPermissionChange(null);
+              setReview(false);
+              setKinds([]);
+              setStatus("Write permission revoked. Read access is unchanged.");
+            });
+          }}
+        >
+          Revoke write permission
+        </button>
+      )}
       {error && <p role="alert">{error}</p>}
       {!options ? (
         <button
@@ -39,35 +126,6 @@ export function WriteConsent({ grantId, api }: { grantId: string; api: Api }) {
         </button>
       ) : (
         <>
-          {options.permission &&
-          !options.permission.revoked_at &&
-          new Date(options.permission.expires_at) > new Date() ? (
-            <>
-              <p>
-                Allowed: {options.permission.kinds.join(", ")} under{" "}
-                {options.targets.find(
-                  (t: any) => t.id === options.permission.target_id,
-                )?.name ?? "Unavailable destination"}
-                . Expires{" "}
-                {new Date(options.permission.expires_at).toLocaleString()}.
-              </p>
-              <button
-                className="button"
-                disabled={busy}
-                onClick={() =>
-                  void act(async () => {
-                    await api("integrations/ai/writes/revoke", { grantId });
-                    setReview(false);
-                    await load();
-                  })
-                }
-              >
-                Revoke write permission
-              </button>
-            </>
-          ) : (
-            <p>No active write permission. Read access is separate.</p>
-          )}
           {!review ? (
             <>
               <label htmlFor={"write-target-" + grantId}>
@@ -80,7 +138,7 @@ export function WriteConsent({ grantId, api }: { grantId: string; api: Api }) {
                 onChange={(e) => setTarget(e.target.value)}
               >
                 <option value="">Choose a selected destination</option>
-                {options.targets.map((t: any) => (
+                {options.targets.map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.name} · {t.kind}
                   </option>
@@ -116,7 +174,7 @@ export function WriteConsent({ grantId, api }: { grantId: string; api: Api }) {
               >
                 {[1, 7, 30].map((n) => (
                   <option key={n} value={n}>
-                    {n} days
+                    {n} {n === 1 ? "day" : "days"}
                   </option>
                 ))}
               </select>
@@ -132,11 +190,11 @@ export function WriteConsent({ grantId, api }: { grantId: string; api: Api }) {
             <>
               <p>
                 Allow this companion to submit {kinds.join(" and ")} proposals
-                under {options.targets.find((t: any) => t.id === target)?.name},
-                for at most {days} days and never beyond the read grant. Each
-                exact proposal still requires your approval here before
-                publication. Published records inherit the destination's
-                sharing.
+                under {options.targets.find((t) => t.id === target)?.name}, for
+                at most {days} {days === 1 ? "day" : "days"} and never beyond
+                the read grant. Each exact proposal still requires your approval
+                here before publication. Published records inherit the
+                destination's sharing.
               </p>
               <button
                 className="button"
@@ -158,6 +216,9 @@ export function WriteConsent({ grantId, api }: { grantId: string; api: Api }) {
                     });
                     setReview(false);
                     setKinds([]);
+                    setStatus(
+                      "Write permission saved. Each proposal still requires approval.",
+                    );
                     await load();
                   })
                 }
@@ -171,129 +232,179 @@ export function WriteConsent({ grantId, api }: { grantId: string; api: Api }) {
     </section>
   );
 }
+type Review = {
+  reviewId: string;
+  digest: string;
+  targetName: string;
+  audience: { description: string; memberCount: number };
+  expiresAt: string;
+  approved: boolean;
+  payload: {
+    targetId: string;
+    kind: "notes" | "tasks";
+    name: string;
+    description: string;
+    dueDate: string;
+    sources: { id: string; version: number }[];
+  };
+};
+
 export function ExactReview({ id, api }: { id: string; api: Api }) {
-  const [deleted, setDeleted] = useState(false);
-  const [data, setData] = useState<any>(null),
-    [error, setError] = useState(""),
-    [busy, setBusy] = useState(false);
+  const [data, setData] = useState<Review | null>(null);
+  const [error, setError] = useState("");
+  const [state, setState] = useState<
+    "loading" | "ready" | "approving" | "deleting" | "deleted"
+  >("loading");
+  const expired = useExpired(data?.expiresAt);
   useEffect(() => {
     let active = true;
+    setState("loading");
+    setData(null);
+    setError("");
     api("integrations/ai/writes/review?id=" + encodeURIComponent(id))
-      .then((v) => {
-        if (active) setData(v);
+      .then((review: Review) => {
+        if (review.reviewId !== id)
+          throw Error("The returned review ID does not match this request.");
+        if (active) setData(review);
       })
       .catch((e) => {
         if (active) setError(e.message);
+      })
+      .finally(() => {
+        if (active) setState("ready");
       });
     return () => {
       active = false;
     };
-  }, [id]);
+  }, [id, api]);
+
+  async function approve(review: Review) {
+    if (
+      state !== "ready" ||
+      review.reviewId !== id ||
+      Date.parse(review.expiresAt) <= Date.now()
+    )
+      return;
+    setState("approving");
+    try {
+      await api("integrations/ai/writes/approve", {
+        reviewId: review.reviewId,
+        digest: review.digest,
+      });
+      setData({ ...review, approved: true });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Approval failed.");
+    } finally {
+      setState("ready");
+    }
+  }
+
+  async function deleteCopy() {
+    if (
+      !confirm(
+        "Delete this proposal copy and cancel any unpublished approval? Published CRM records remain separate.",
+      )
+    )
+      return;
+    setState("deleting");
+    try {
+      await api("integrations/ai/writes/review", { reviewId: id }, "DELETE");
+      setData(null);
+      setState("deleted");
+      setError("");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Deletion failed.");
+      setState("ready");
+    }
+  }
+
+  const messages = {
+    loading: "Loading exact proposal…",
+    approving: "Approving exact proposal…",
+    deleting: "Deleting proposal copy…",
+    deleted:
+      "Proposal copy deleted. Any published CRM record remains in CRM and can be deleted there.",
+    ready:
+      !data || error
+        ? ""
+        : expired
+          ? "Review expired. Request a new review in the companion."
+          : data.approved
+            ? "Approved. Return to the companion to publish this exact proposal."
+            : "Awaiting your approval.",
+  };
   return (
     <section className="integration-card">
       <h2>Review exact CRM publication</h2>
+      <p>
+        Review ID <code>{id}</code>
+      </p>
+      <p role="status">{messages[state]}</p>
       {error && <p role="alert">{error}</p>}
-      {!deleted && (
-        <button
-          className="button"
-          disabled={busy}
-          onClick={async () => {
-            if (
-              !confirm(
-                "Delete this proposal copy and cancel any unpublished approval? Published CRM records remain separate.",
-              )
-            )
-              return;
-            setBusy(true);
-            try {
-              await api(
-                "integrations/ai/writes/review",
-                { reviewId: id },
-                "DELETE",
-              );
-              setData(null);
-              setDeleted(true);
-              setError("");
-            } catch (e) {
-              setError(e instanceof Error ? e.message : "Deletion failed.");
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          Delete proposal copy
-        </button>
-      )}
-      {deleted && (
-        <p role="status">
-          Proposal copy deleted. Any published CRM record remains in CRM and can
-          be deleted there.
-        </p>
-      )}
-      {deleted ? null : !data ? (
-        <p>
-          Open this review while signed in as the CRM user who connected the
-          companion.
-        </p>
-      ) : (
+      {data && data.reviewId === id && (
         <>
+          <dl className="ai-facts">
+            <dt>Destination</dt>
+            <dd>
+              <strong>{data.targetName}</strong>{" "}
+              <small>({data.payload.targetId})</small>
+            </dd>
+            <dt>Audience</dt>
+            <dd>
+              {data.audience.description} · {data.audience.memberCount}{" "}
+              {data.audience.memberCount === 1 ? "person" : "people"}
+            </dd>
+            <dt>Review expires</dt>
+            <dd>
+              <time dateTime={data.expiresAt}>
+                {new Date(data.expiresAt).toLocaleString()}
+              </time>
+            </dd>
+          </dl>
+          <h3>New {data.payload.kind === "tasks" ? "task" : "note"}</h3>
+          <strong className="review-text">{data.payload.name}</strong>
+          <pre className="review-text">
+            {data.payload.description || <em>No description</em>}
+          </pre>
           <p>
-            New {data.payload.kind} under <strong>{data.targetName}</strong>.
-          </p>
-          <p>
-            {data.audience.description}; currently {data.audience.memberCount}{" "}
-            people. Changed sharing or source records require fresh review.
-          </p>
-          <h3>{data.payload.name}</h3>
-          <pre className="review-text">{data.payload.description}</pre>
-          <p>
-            Due date: {data.payload.dueDate || "None"}. Assigned owner: none.
+            Due date: {data.payload.dueDate || "None"} · Assigned owner: none
           </p>
           <details>
-            <summary>Source record versions</summary>
+            <summary>
+              Source record versions ({data.payload.sources.length})
+            </summary>
             <ul>
-              {data.payload.sources.map((s: any) => (
+              {data.payload.sources.map((s) => (
                 <li key={s.id}>
                   {s.id} · version {s.version}
                 </li>
               ))}
             </ul>
           </details>
-          <p>Review expires {new Date(data.expiresAt).toLocaleString()}.</p>
-          {data.approved ? (
-            <p role="status">
-              Approved. Return to the companion to publish this exact proposal.
-            </p>
-          ) : (
+          <p>
+            Changes to sharing or source records require a fresh review.
+            Approval alone does not publish this proposal or change existing CRM
+            records.
+          </p>
+          {!data.approved && (
             <button
               className="button primary"
-              disabled={
-                busy || !!error || Date.parse(data.expiresAt) <= Date.now()
-              }
-              onClick={async () => {
-                setBusy(true);
-                setError("");
-                try {
-                  await api("integrations/ai/writes/approve", {
-                    reviewId: data.reviewId,
-                    digest: data.digest,
-                  });
-                  setData({ ...data, approved: true });
-                } catch (e) {
-                  setError(e instanceof Error ? e.message : "Approval failed.");
-                } finally {
-                  setBusy(false);
-                }
-              }}
+              disabled={state !== "ready" || !!error || expired}
+              onClick={() => void approve(data)}
             >
               Approve exact proposal
             </button>
           )}
-          <p>
-            Approval does not edit the proposal or publish it immediately. No
-            existing CRM records will be changed.
-          </p>
         </>
+      )}
+      {state !== "deleted" && (
+        <button
+          className="button"
+          disabled={state !== "ready"}
+          onClick={() => void deleteCopy()}
+        >
+          Delete proposal copy
+        </button>
       )}
     </section>
   );

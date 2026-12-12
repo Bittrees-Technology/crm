@@ -198,12 +198,67 @@ export async function read(bearer: string, raw: unknown) {
 }
 export async function connections(user: string) {
   requireAiEnabled();
-  return (
-    await pool().query(
-      "SELECT id,workspace_id,record_ids,actions,expires_at,revoked_at,last_used_at,created_at FROM ai_grants WHERE user_id=$1 ORDER BY created_at DESC LIMIT 100",
-      [user],
-    )
-  ).rows;
+  return transaction(async (db) => {
+    const grants = (
+      await db.query<
+        Pick<
+          Grant,
+          | "id"
+          | "workspace_id"
+          | "record_ids"
+          | "actions"
+          | "expires_at"
+          | "revoked_at"
+        > & {
+          created_at: Date;
+          last_used_at: Date | null;
+          write_permission: {
+            target_id: string;
+            kinds: string[];
+            expires_at: string;
+          } | null;
+        }
+      >(
+        `SELECT g.id,g.workspace_id,g.record_ids,g.actions,g.expires_at,g.revoked_at,g.last_used_at,g.created_at,
+          CASE WHEN p.grant_id IS NOT NULL THEN jsonb_build_object(
+            'target_id',p.target_id,'kinds',p.kinds,'expires_at',p.expires_at
+          ) END AS write_permission
+         FROM ai_grants g LEFT JOIN ai_write_permissions p ON p.grant_id=g.id
+           AND p.revoked_at IS NULL AND p.expires_at>now()
+           AND g.revoked_at IS NULL AND g.expires_at>now()
+         WHERE g.user_id=$1 ORDER BY g.created_at DESC LIMIT 100`,
+        [user],
+      )
+    ).rows;
+
+    // A grant can outlive membership or individual record visibility. Resolve
+    // access once per workspace and retain the grant for revocation either way.
+    type Label = { id: string; kind: string; name: string };
+    const labels = new Map<string, Label>();
+    for (const workspace of new Set(grants.map((g) => g.workspace_id))) {
+      try {
+        await membership(workspace, user, false, false, db);
+      } catch (error) {
+        if (error instanceof HttpError && error.status === 404) continue;
+        throw error;
+      }
+      const allowed = await accessIds(db, user, workspace);
+      const ids = grants
+        .filter((g) => g.workspace_id === workspace)
+        .flatMap((g) => g.record_ids);
+      const { rows } = await db.query<Label>(
+        `SELECT id,kind,data->>'name' AS name FROM records
+         WHERE workspace_id=$1 AND archived_at IS NULL AND id=ANY($2::uuid[])
+           AND ($3::uuid[] IS NULL OR id=ANY($3))`,
+        [workspace, ids, allowed],
+      );
+      for (const row of rows) labels.set(row.id, row);
+    }
+    return grants.map((grant) => ({
+      ...grant,
+      records: grant.record_ids.flatMap((id) => labels.get(id) ?? []),
+    }));
+  });
 }
 export async function revoke(user: string, id: string) {
   requireAiEnabled();
@@ -224,7 +279,7 @@ export async function choices(user: string, workspace: string) {
     const allowed = await accessIds(db, user, workspace);
     const rows = (
       await db.query(
-        "SELECT id,kind,data->>'name' AS name,version FROM records WHERE workspace_id=$1 AND ($2::uuid[] IS NULL OR id=ANY($2)) ORDER BY lower(data->>'name'),id LIMIT 1001",
+        "SELECT id,kind,data->>'name' AS name,version FROM records WHERE workspace_id=$1 AND archived_at IS NULL AND ($2::uuid[] IS NULL OR id=ANY($2)) ORDER BY lower(data->>'name'),id LIMIT 1001",
         [workspace, allowed],
       )
     ).rows;

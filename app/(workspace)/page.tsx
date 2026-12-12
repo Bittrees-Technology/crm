@@ -6,6 +6,7 @@ import {
   type ContactAvailability,
 } from "@/lib/contact-availability";
 import { ContactMethodsEditor } from "../components/contact-methods";
+import { ProductSwitcher } from "../components/product-switcher";
 import { RecordProfile, RelatedRecords } from "../components/record-profile";
 import { ContactResearchImport } from "../components/contact-research";
 import { StandingImport } from "../components/standing-import";
@@ -61,6 +62,7 @@ import {
   ContactRound,
   FolderOpen,
   LayoutDashboard,
+  Link2,
   ListTodo,
   LoaderCircle,
   LogOut,
@@ -115,7 +117,7 @@ type Member = {
   scope_ids?: string[] | null;
 };
 type Me = {
-  features?: { leads: boolean };
+  features?: { leads: boolean; ai: boolean };
   opportunityTypes?: string[];
   user: { id: string; name: string };
   workspaces: { id: string; name: string; role: string }[];
@@ -620,6 +622,66 @@ function Auth({
   return <main className="bt-login-page">{form}<a href="/about" className="small">About Bittrees CRM</a></main>;
 }
 
+function ConnectionsAndPermissions({
+  features,
+  snapshot,
+}: {
+  features: Me["features"];
+  snapshot: Snapshot;
+}) {
+  const owners = snapshot.members.filter((member) => member.role === "owner");
+  return (
+    <section className="panel full-span" aria-labelledby="connections-heading">
+      <div className="section-heading">
+        <h2 id="connections-heading">Connections &amp; permissions</h2>
+        <Link2 size={19} aria-hidden="true" />
+      </div>
+      <div className="settings-form">
+        <dl className="workspace-access">
+          <div>
+            <dt className="small">Your role</dt>
+            <dd>{snapshot.members.length ? snapshot.role : "Unavailable"}</dd>
+          </div>
+          <div>
+            <dt className="small">
+              Workspace {owners.length > 1 ? "owners" : "owner"}
+            </dt>
+            <dd>
+              {owners.map((owner) => owner.name).join(", ") || "Unavailable"}
+            </dd>
+          </div>
+        </dl>
+        <div className="button-stack">
+          {features?.leads && (
+            <a className="button" href="/connect/ai/projects">
+              Local AI
+            </a>
+          )}
+          {features?.ai && (
+            <a className="button" href="/connect/ai">
+              AI consent
+            </a>
+          )}
+          <a className="button" href="/connect/autonote">
+            AutoNote
+          </a>
+          <a className="button" href="https://roles.bittrees.org">
+            Roles <ArrowUpRight size={16} aria-hidden="true" />
+          </a>
+          <a className="button" href="https://workflow.bittrees.org">
+            Workflows <ArrowUpRight size={16} aria-hidden="true" />
+          </a>
+        </div>
+        <p className="small">
+          Opening a link grants no access. Connections never change workspace
+          roles. Workspace owners manage access here, and Roles manages shared
+          Bittrees permissions.
+        </p>
+      </div>
+    </section>
+  );
+}
+
 export default function App() {
   const [me, setMe] = useState<Me | null>(null),
     [loading, setLoading] = useState(true),
@@ -675,6 +737,8 @@ export default function App() {
   const [inviteKind, setInviteKind] = useState<"email" | "wallet">("email");
   const [inviteScope, setInviteScope] = useState<string[] | null>(null);
   const [reauth, setReauth] = useState(false);
+  const productSummary = useRef<HTMLElement>(null);
+  const mobileMenu = useRef<HTMLButtonElement>(null);
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
   useEffect(() => {
@@ -684,13 +748,19 @@ export default function App() {
     window.addEventListener("crm-session-expired", expired);
     return () => window.removeEventListener("crm-session-expired", expired);
   }, [me, demo]);
+  function closeNavigation() {
+    setMobile(false);
+    mobileMenu.current?.focus();
+  }
   useEffect(() => {
+    if (!mobile) return;
+    productSummary.current?.focus();
     const escape = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMobile(false);
+      if (e.key === "Escape") closeNavigation();
     };
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
-  }, []);
+  }, [mobile]);
   const [inviteRevision, setInviteRevision] = useState(0),
     [inviteInfo, setInviteInfo] = useState<{
       scope_ids: string[] | null;
@@ -1274,11 +1344,12 @@ export default function App() {
           data-insights="close-navigation"
           className="mobile-backdrop"
           aria-label="Close navigation"
-          onClick={() => setMobile(false)}
+          onClick={closeNavigation}
         />
       )}
-      <aside className={"sidebar " + (mobile ? "open" : "")}>
+      <aside id="workspace-sidebar" className={"sidebar " + (mobile ? "open" : "")}>
         <Brand />
+        <ProductSwitcher summaryRef={productSummary} />
         <label className="workspace-select">
           <span className="workspace-icon">
             {initials(
@@ -1301,7 +1372,7 @@ export default function App() {
           <ChevronDown size={14} />
         </label>
         <div className="nav-label">WORKSPACE</div>
-        <nav>
+        <nav aria-label="Workspace sections">
           {(
             [
               "today",
@@ -1386,9 +1457,12 @@ export default function App() {
       <div className="main">
         <header className="topbar">
           <button
+            ref={mobileMenu}
             data-insights="toggle-navigation"
             className="icon-button mobile-menu"
             onClick={() => setMobile(!mobile)}
+            aria-controls="workspace-sidebar"
+            aria-expanded={mobile}
             aria-label="Toggle navigation"
           >
             <Menu size={20} />
@@ -2016,6 +2090,10 @@ export default function App() {
                     />
                   )}
                 </section>
+                <ConnectionsAndPermissions
+                  features={me.features}
+                  snapshot={snapshot}
+                />
                 <DigestSettings
                   workspaces={me.workspaces}
                   identities={me.identities}

@@ -300,6 +300,8 @@ small {
   padding: 28px 16px 16px;
   display: flex;
   flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .sidebar .brand {
   padding-left: 7px;
@@ -309,8 +311,34 @@ small {
 .sidebar .brand-mark {
   background: #28543c;
 }
+.product-switcher {
+  margin-top: 16px;
+}
+.product-switcher summary {
+  cursor: pointer;
+  list-style: none;
+  font-weight: 600;
+}
+.product-switcher summary::-webkit-details-marker {
+  display: none;
+}
+.product-switcher[open] summary svg {
+  transform: rotate(180deg);
+}
+.product-switcher nav {
+  padding-left: 12px;
+}
+.product-switcher .nav-item {
+  justify-content: space-between;
+  min-height: 44px;
+  text-decoration: none;
+}
+.product-switcher .nav-item:focus-visible {
+  outline: 2px solid #ace2b9;
+  outline-offset: 1px;
+}
 .workspace-select {
-  margin: 35px 0 31px;
+  margin: 10px 0 22px;
   display: flex;
   flex-direction: row;
   align-items: center;
@@ -1192,6 +1220,17 @@ tbody tr:hover {
 }
 .settings-form label {
   width: 100%;
+}
+.workspace-access {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 32px;
+  margin: 0;
+}
+.workspace-access dd {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }
 .panel-pad {
   padding: 0 23px 23px;
@@ -2612,4 +2651,71 @@ td,
   .contact-method-row {
     grid-template-columns: 1fr;
   }
+}
+
+.ai-actions,
+.ai-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ai-records {
+  max-height: 18rem;
+  overflow: auto;
+  padding-block: 4px;
+}
+.ai-records .checkbox-label {
+  min-height: 44px;
+  padding-inline: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.ai-records .checkbox-label:has(:checked) {
+  background: var(--soft);
+}
+.ai-connection {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.ai-connection summary {
+  cursor: pointer;
+  padding-block: 6px;
+}
+.ai-badges {
+  margin-top: 8px;
+}
+.ai-badges .badge {
+  font-size: 13px;
+  font-weight: 600;
+}
+.ai-facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 16px;
+  font-size: 15px;
+}
+.ai-facts dt {
+  color: var(--muted);
+}
+.ai-facts dd {
+  margin: 0;
+}
+.ai-writes {
+  display: grid;
+  gap: 12px;
+  margin-block: 16px;
+  padding: 16px;
+  border-radius: 8px;
+  background: var(--canvas);
+}
+.ai-writes h3,
+.ai-writes fieldset {
+  margin: 0;
+}
+.ai-writes [role="status"]:empty {
+  display: none;
+}
+.button.ai-revoke {
+  color: var(--danger);
+  border-color: #edc9c2;
 }

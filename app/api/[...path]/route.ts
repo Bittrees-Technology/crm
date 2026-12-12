@@ -633,7 +633,10 @@ async function handle(req: NextRequest) {
       ]);
       return json({
         user,
-        features: { leads: process.env.CRM_LEADS_ENABLED === "true" },
+        features: {
+          leads: process.env.CRM_LEADS_ENABLED === "true",
+          ai: process.env.AI_CONNECTOR_ENABLED === "true",
+        },
         opportunityTypes: opportunityTypes.rows.map((r) => r.label),
         workspaces: workspaces.rows,
         identities: identities.rows,
