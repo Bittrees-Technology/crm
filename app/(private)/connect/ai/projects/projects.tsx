@@ -4,6 +4,16 @@ import { backlogSources } from "../../../../../lib/backlog-sources";
 import { SupplierPreparation } from "./supplier-preparation";
 import { useEffect, useState } from "react";
 import { api } from "../leads/lead-api";
+type ConnectionStatus = {
+  connected: boolean;
+  expiresAt: string | null;
+  expired: boolean;
+};
+const emptyConnection: ConnectionStatus = {
+  connected: false,
+  expiresAt: null,
+  expired: false,
+};
 export default function ProjectConnections() {
   const [datasets, setDatasets] = useState<any[]>([]),
     [dataset, setDataset] = useState(""),
@@ -11,7 +21,8 @@ export default function ProjectConnections() {
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [message, setMessage] = useState(""),
-    [secret, setSecret] = useState("");
+    [secret, setSecret] = useState(""),
+    [connection, setConnection] = useState<ConnectionStatus>(emptyConnection);
   async function act(fn: () => Promise<void>) {
     setBusy(true);
     setError("");
@@ -25,13 +36,21 @@ export default function ProjectConnections() {
     }
   }
   async function load(id = dataset) {
-    setDatasets(
-      (await api("leads/drafts")).filter((d: any) => !d.shared_search_id),
+    const nextDatasets = (await api("leads/drafts")).filter(
+      (d: any) => !d.shared_search_id,
     );
-    if (id)
-      setOptions(
-        await api("datasets/projects/permissions?id=" + encodeURIComponent(id)),
-      );
+    setDatasets(nextDatasets);
+    if (!id) {
+      setOptions({ projects: [], permissions: [] });
+      setConnection(emptyConnection);
+      return;
+    }
+    const [nextOptions, nextConnection] = await Promise.all([
+      api("datasets/projects/permissions?id=" + encodeURIComponent(id)),
+      api("datasets/connection?id=" + encodeURIComponent(id)),
+    ]);
+    setOptions(nextOptions);
+    setConnection(nextConnection);
   }
   useEffect(() => {
     void act(() => load());
@@ -97,9 +116,26 @@ export default function ProjectConnections() {
             <details>
               <summary>Connect or reconnect the local app</summary>
               <p>
-                Reconnecting replaces the previous key and invalidates its
-                project permissions. Enable the project permissions again after
-                connecting. Existing app connections can skip this step.
+                Generating a connection key replaces the previous key and
+                invalidates its project permissions. Enable the project
+                permissions again after connecting. Existing app connections can
+                skip this step.
+              </p>
+              <p>
+                <strong>
+                  Status{" "}
+                  {connection.connected
+                    ? "Connected"
+                    : connection.expired
+                      ? "Expired"
+                      : "Not connected"}
+                </strong>
+                {connection.expiresAt && (
+                  <>
+                    {" "}
+                    · Expires {new Date(connection.expiresAt).toLocaleString()}
+                  </>
+                )}
               </p>
               <button
                 onClick={() =>
@@ -112,11 +148,43 @@ export default function ProjectConnections() {
                       return;
                     const c = await api("datasets/connect", { id: dataset });
                     setSecret(c.token);
+                    await load(dataset);
+                    setMessage(
+                      `New connection key generated. It expires ${new Date(c.expiresAt).toLocaleString()}.`,
+                    );
                   })
                 }
               >
                 Generate connection key
               </button>
+              {(connection.connected || connection.expired) && (
+                <button
+                  onClick={() =>
+                    void act(async () => {
+                      const name =
+                        datasets.find((d) => d.id === dataset)?.name ||
+                        "this dataset";
+                      if (
+                        !confirm(
+                          `Revoke the Local AI connection for “${name}”? Project permissions for this dataset will stop, and the local app will no longer be able to use it.`,
+                        )
+                      )
+                        return;
+                      await api("datasets/connect", {
+                        id: dataset,
+                        revoke: true,
+                      });
+                      setSecret("");
+                      await load(dataset);
+                      setMessage(
+                        `Connection revoked for ${name}. Project permissions have stopped.`,
+                      );
+                    })
+                  }
+                >
+                  Revoke connection
+                </button>
+              )}
               {secret && (
                 <>
                   <label>
@@ -192,7 +260,15 @@ export default function ProjectConnections() {
           Private datasets, training exports and approval-required researcher
           submissions remain available separately.
         </p>
-        <a href="/connect/ai/leads">Open advanced research</a>
+        <a
+          href={
+            dataset
+              ? "/connect/ai/leads?dataset=" + encodeURIComponent(dataset)
+              : "/connect/ai/leads"
+          }
+        >
+          Open advanced research
+        </a>
       </details>
     </main>
   );
