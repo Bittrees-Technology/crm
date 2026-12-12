@@ -2048,7 +2048,52 @@ td,
   padding: 14px;
   border-radius: 8px;
 }
+.private-list-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.private-list-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  align-items: end;
+  gap: 12px;
+}
+.private-list-filters input {
+  min-height: 46px;
+}
+.private-list-results {
+  display: grid;
+  gap: 6px;
+}
+.private-list-row {
+  justify-content: space-between;
+  text-align: left;
+}
+.private-list-summary,
+.private-list-row span + span {
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 400;
+}
+.private-list-row span + span {
+  flex-shrink: 0;
+}
+.private-list-row[aria-pressed="true"] {
+  border-color: var(--green);
+  background: var(--soft);
+  box-shadow: inset 3px 0 var(--green);
+}
+.private-list-heading {
+  scroll-margin-top: 20px;
+  margin-bottom: 12px;
+}
 @media (max-width: 620px) {
+  .private-list-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
   .integration-page {
     margin: 16px auto;
     padding: 20px;
