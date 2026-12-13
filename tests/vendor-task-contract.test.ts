@@ -234,6 +234,121 @@ test("exact vendor claim returns requested ID/version and organization metadata"
   );
 });
 
+test("legacy ordinary claim skips older linked vendors and preserves ordinary finish receipt replay", async () => {
+  const ordinary = await task({
+    name: "Ordinary AI draft",
+    category: "AI draft",
+    vendorResearch: undefined,
+  });
+  await pool().query(
+    "UPDATE records SET created_at='2000-01-01' WHERE id=ANY($1::uuid[])",
+    [[first.id, second.id]],
+  );
+  await pool().query("UPDATE records SET created_at='2001-01-01' WHERE id=$1", [
+    ordinary.id,
+  ]);
+  const runId = randomUUID(),
+    args = { projectId: project.id, runId };
+  const selected = await call("tasks.claim", args);
+  assert.equal(selected.task.id, ordinary.id);
+  assert.equal(selected.task.data.vendorResearch, undefined);
+  assert.equal(
+    (
+      await pool().query(
+        "SELECT 1 FROM project_ai_runs WHERE task_id=ANY($1::uuid[])",
+        [[first.id, second.id]],
+      )
+    ).rowCount,
+    0,
+  );
+  assert.deepEqual((await call("tasks.claim", args)).task, selected.task);
+  let modelCalls = 0;
+  const generate = () => {
+    modelCalls++;
+    return "Deterministic fictional ordinary draft; review before use.";
+  };
+  const pending = { ...args, result: generate() };
+  const committed = await call("tasks.finish", pending); // Caller loses this reply.
+  assert.deepEqual(await call("tasks.finish", pending), committed);
+  assert.equal(modelCalls, 1);
+  assert.equal(
+    (await pool().query("SELECT 1 FROM records WHERE kind='notes'")).rowCount,
+    1,
+  );
+  assert.deepEqual(await call("tasks.claim", args), {
+    runId,
+    task: null,
+    completed: true,
+  });
+  assert.equal(
+    (await claim(first)).task.id,
+    first.id,
+    "Exact vendor path remains available after ordinary selection.",
+  );
+});
+
+test("selector-free vendor replay denies while exact live retry and duplicate finish retain their own contracts", async () => {
+  const runId = randomUUID(),
+    selected = await claim(first, runId);
+  const before = (
+    await pool().query("SELECT * FROM project_ai_runs WHERE id=$1", [runId])
+  ).rows[0];
+  await assert.rejects(
+    call("tasks.claim", { projectId: project.id, runId }),
+    conflict,
+  );
+  assert.deepEqual(
+    (await pool().query("SELECT * FROM project_ai_runs WHERE id=$1", [runId]))
+      .rows[0],
+    before,
+  );
+  assert.deepEqual((await claim(first, runId)).task, selected.task);
+  const pending = {
+    projectId: project.id,
+    runId,
+    result:
+      "Fictional vendor draft only; shipping and warranty remain unresolved.",
+  };
+  const receipt = await call("tasks.finish", pending);
+  assert.deepEqual(await call("tasks.finish", pending), receipt);
+  await assert.rejects(
+    claim(first, runId),
+    conflict,
+    "Completed exact claim remains ineligible; finish receipt replay is separate.",
+  );
+  assert.equal(
+    (await pool().query("SELECT 1 FROM records WHERE kind='notes'")).rowCount,
+    1,
+  );
+  assert.equal(
+    (await pool().query("SELECT 1 FROM project_ai_runs")).rowCount,
+    1,
+  );
+});
+
+test("vendor-only queue including null or malformed tags produces no ordinary lease", async () => {
+  const malformed = await task();
+  const nullTag = await task();
+  await pool().query(
+    "UPDATE records SET data=jsonb_set(data,'{vendorResearch}',$2::jsonb) WHERE id=$1",
+    [malformed.id, JSON.stringify({ kind: "invalid" })],
+  );
+  await pool().query(
+    "UPDATE records SET data=jsonb_set(data,'{vendorResearch}','null'::jsonb) WHERE id=$1",
+    [nullTag.id],
+  );
+  const runId = randomUUID();
+  assert.deepEqual(
+    await call("tasks.claim", { projectId: project.id, runId }),
+    { task: null },
+  );
+  await noRun(runId);
+  assert.equal(
+    (await pool().query("SELECT 1 FROM project_ai_runs")).rowCount,
+    0,
+  );
+});
+
 test("stale version and project moves return 409 without a claim or result", async () => {
   await saveRecord(owner, workspace, {
     id: first.id,

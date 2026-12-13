@@ -710,6 +710,11 @@ export async function projectAgent(
         )
       ).rows[0];
       if (!task) throw new HttpError(409, "Task moved.");
+      if (Object.hasOwn(task.data, "vendorResearch"))
+        throw new HttpError(
+          409,
+          "Vendor tasks require an exact task/version claim.",
+        );
       await validateSupplierTask(db, task);
       return {
         runId: a.runId,
@@ -719,7 +724,7 @@ export async function projectAgent(
     }
     const task = (
       await db.query(
-        "SELECT id,kind,data,version FROM records r WHERE workspace_id=$1 AND data->>'projectId'=$2 AND data->>'ownerId'=$3 AND kind='tasks' AND archived_at IS NULL AND data->>'status'='Open' AND data->>'category' IN ('AI draft','AI review') AND NOT EXISTS(SELECT 1 FROM project_ai_runs x WHERE x.task_id=r.id AND x.result IS NULL AND x.expires_at>now()) ORDER BY created_at,id LIMIT 1 FOR UPDATE",
+        "SELECT id,kind,data,version FROM records r WHERE workspace_id=$1 AND data->>'projectId'=$2 AND data->>'ownerId'=$3 AND kind='tasks' AND archived_at IS NULL AND data->>'status'='Open' AND data->>'category' IN ('AI draft','AI review') AND NOT (data ? 'vendorResearch') AND NOT EXISTS(SELECT 1 FROM project_ai_runs x WHERE x.task_id=r.id AND x.result IS NULL AND x.expires_at>now()) ORDER BY created_at,id LIMIT 1 FOR UPDATE",
         [p.workspace_id, projectId, d.user_id],
       )
     ).rows[0];
