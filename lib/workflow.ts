@@ -1,3 +1,4 @@
+import { listOptions } from "./workspace-view";
 import { z } from "zod";
 import { contactAvailabilityValues } from "./contact-availability";
 import { transaction } from "./db";
@@ -28,13 +29,19 @@ export const viewSchema = z.strictObject({
     "research",
   ]),
   board: z.boolean(),
+  options: listOptions.optional(),
   contactAvailability: z.enum(contactAvailabilityValues).optional(),
   standingTier: z.enum(["all", "A", "B", "C", "P", "U", "none"]).optional(),
   standingSort: z
     .enum(["default", "standing", "confidence", "queue", "name"])
     .optional(),
 });
-export async function views(user: string, workspace: string, raw?: unknown) {
+export async function views(
+  user: string,
+  workspace: string,
+  raw?: unknown,
+  renameFrom?: unknown,
+) {
   return transaction(async (db) => {
     await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
       user + workspace,
@@ -42,21 +49,37 @@ export async function views(user: string, workspace: string, raw?: unknown) {
     await membership(workspace, user, false, false, db);
     if (raw !== undefined) {
       const v = viewSchema.parse(raw);
-      const count = (
-        await db.query(
-          "SELECT count(*)::int AS n FROM saved_views WHERE user_id=$1 AND workspace_id=$2 AND name<>$3",
+      if (renameFrom !== undefined) {
+        const previous = z.string().trim().min(1).max(80).parse(renameFrom);
+        const duplicate = await db.query(
+          "SELECT 1 FROM saved_views WHERE user_id=$1 AND workspace_id=$2 AND name=$3",
           [user, workspace, v.name],
-        )
-      ).rows[0].n;
-      if (count >= 20)
-        throw new HttpError(
-          400,
-          "You can save up to 20 views. Replace or delete an existing view.",
         );
-      await db.query(
-        "INSERT INTO saved_views(user_id,workspace_id,name,data) VALUES($1,$2,$3,$4) ON CONFLICT(user_id,workspace_id,name) DO UPDATE SET data=EXCLUDED.data,updated_at=now()",
-        [user, workspace, v.name, v],
-      );
+        if (duplicate.rowCount)
+          throw new HttpError(409, "Choose a different view name.");
+        const old = await db.query(
+          "UPDATE saved_views SET name=$4::text,data=jsonb_set(data,'{name}',to_jsonb($4::text)),updated_at=now() WHERE user_id=$1 AND workspace_id=$2 AND name=$3",
+          [user, workspace, previous, v.name],
+        );
+        if (!old.rowCount)
+          throw new HttpError(409, "Saved view changed. Refresh your views.");
+      } else {
+        const count = (
+          await db.query(
+            "SELECT count(*)::int AS n FROM saved_views WHERE user_id=$1 AND workspace_id=$2 AND name<>$3",
+            [user, workspace, v.name],
+          )
+        ).rows[0].n;
+        if (count >= 20)
+          throw new HttpError(
+            400,
+            "You can save up to 20 views. Replace or delete an existing view.",
+          );
+        await db.query(
+          "INSERT INTO saved_views(user_id,workspace_id,name,data) VALUES($1,$2,$3,$4) ON CONFLICT(user_id,workspace_id,name) DO UPDATE SET data=EXCLUDED.data,updated_at=now()",
+          [user, workspace, v.name, v],
+        );
+      }
     }
     return (
       await db.query(

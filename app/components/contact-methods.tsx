@@ -132,14 +132,20 @@ export function ContactMethodsEditor({
     </section>
   );
 }
-export function ContactMethodsProfile({ value }: { value?: ContactMethod[] }) {
+export function ContactMethodsProfile({
+  value,
+  restricted,
+}: {
+  value?: ContactMethod[];
+  restricted?: boolean;
+}) {
   if (!value?.length) return null;
   return (
     <section className="record-section">
       <h3>Additional contact details</h3>
       <dl className="record-profile">
         {value.map((contact, index) => {
-          const href = contactHref(contact);
+          const href = restricted ? undefined : contactHref(contact);
           const external = href?.startsWith("http");
           return (
             <div key={index}>

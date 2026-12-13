@@ -1,4 +1,5 @@
 "use client";
+import { readOnlyTask, nextStep } from "@/lib/work-display";
 import { defaultDigestOptions, type DigestOptions } from "@/lib/digest-options";
 import { useEffect, useState } from "react";
 import { Check, Clock3, Mail, Plus, ShieldCheck } from "lucide-react";
@@ -63,6 +64,8 @@ export function QuickActions({
   disabled: boolean;
   onChange: (changes: Partial<RecordData>) => Promise<void>;
 }) {
+  if (record.kind === "tasks" && readOnlyTask(record.data))
+    return <span className="small managed">{nextStep(record.data)}</span>;
   return (
     <div className="quick-actions" onClick={(e) => e.stopPropagation()}>
       {record.kind === "tasks" ? (
@@ -319,7 +322,7 @@ export function DigestSettings({
     };
   }, [demo, emails.map((i) => i.value).join(",")]);
   return (
-    <section className="panel full-span">
+    <section id="reminders" className="panel full-span">
       <div className="section-heading">
         <h2>
           <Mail size={18} /> Daily follow-up email

@@ -1,3 +1,4 @@
+import { statusLabel, nextStep, readOnlyTask } from "../../lib/work-display";
 import { ContactMethodsProfile } from "./contact-methods";
 import { PublicContacts } from "./contact-research";
 import { OrganizationStandingProfile } from "./organization-standing";
@@ -113,17 +114,32 @@ export function RecordDescription({ text }: { text: string }) {
 }
 
 export function RecordProfile({
+  zone,
   record,
   records,
   members,
   onOpen,
 }: {
+  zone?: string;
   record: CrmRecord;
   records: CrmRecord[];
   members: { id: string; name: string }[];
   onOpen?: (record: CrmRecord) => void;
 }) {
   const { data, kind } = record;
+  const restricted = data.communication === "Do not contact";
+  const governed = kind === "tasks" && readOnlyTask(data);
+  const draftTask =
+    kind === "notes" && /^Local AI task [a-f0-9-]{36}$/i.test(data.source || "")
+      ? records.find(
+          (t) =>
+            t.kind === "tasks" &&
+            !t.archived_at &&
+            t.id === data.source.slice(14) &&
+            t.data.projectId === data.projectId &&
+            data.projectId,
+        )
+      : undefined;
   const ownership: Field[] = [["ownerId", "Owner"]];
   if (kind === "people" || kind === "organizations")
     ownership.push(
@@ -154,6 +170,10 @@ export function RecordProfile({
         "Linked record unavailable"
       );
     }
+    if (restricted && (key === "website" || key === "email"))
+      return String(value);
+    if (key === "status")
+      return <span className="badge">{statusLabel(data.status)}</span>;
     if (key === "website" && /^https?:\/\//i.test(String(value)))
       return (
         <a href={String(value)} target="_blank" rel="noopener noreferrer">
@@ -162,7 +182,7 @@ export function RecordProfile({
       );
     if (key === "email") return <a href={`mailto:${value}`}>{String(value)}</a>;
     if (key === "value") return formatAmount(data.value, data.currency);
-    if (key === "status" || key === "stage")
+    if (key === "stage")
       return (
         <span
           className={
@@ -186,8 +206,69 @@ export function RecordProfile({
   }
   return (
     <section aria-label="Record profile" className="record-profile-sections">
+      {draftTask && (
+        <p className="managed">
+          AI draft reference ·{" "}
+          <button
+            className="text-button"
+            type="button"
+            onClick={() => onOpen?.(draftTask)}
+          >
+            {draftTask.data.name}
+          </button>{" "}
+          · Independent approval unconfirmed
+        </p>
+      )}
+      {restricted && <strong className="restriction">Do not contact</strong>}
+      {governed && (
+        <section className="record-section managed">
+          <h3>
+            {statusLabel(data.status)} · {data.priority || "normal"} priority
+          </h3>
+          <p>{nextStep(data)}</p>
+          {data.dueAt && (
+            <p>
+              Deadline ·{" "}
+              {new Date(data.dueAt).toLocaleString(undefined, {
+                timeZone: zone,
+                timeZoneName: "short",
+              })}
+            </p>
+          )}
+          <p>
+            Review · {data.reviewState || "Unknown"}{" "}
+            {data.reviewMode && " · " + data.reviewMode}
+          </p>
+          {!!data.dependsOn?.length && (
+            <p>{data.dependsOn.length} declared dependencies</p>
+          )}
+          {data.requiredRole && (
+            <p>Required role · {data.requiredRole.label}</p>
+          )}
+          {!!data.acceptanceCriteria?.length && (
+            <details>
+              <summary>Acceptance criteria</summary>
+              <ul>
+                {data.acceptanceCriteria.map((c) => (
+                  <li key={c.id}>{c.statement}</li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </section>
+      )}
+      {record.kind === "tasks" &&
+        !governed &&
+        ["AI draft", "AI review"].includes(data.category) && (
+          <p className="managed">
+            CRM task status only. Independent approval is separate.
+          </p>
+        )}
       {record.kind === "people" && (
-        <PublicContacts contacts={data.publicContacts || []} />
+        <PublicContacts
+          restricted={restricted}
+          contacts={data.publicContacts || []}
+        />
       )}
       <OrganizationStandingProfile
         record={record}
@@ -195,9 +276,9 @@ export function RecordProfile({
         onOpen={onOpen}
       />
       {groups.map(([title, fields]) => {
-        const present = fields.filter(
-          ([key]) => data[key] !== "" && data[key] != null,
-        );
+        const present = fields
+          .filter(([key]) => !(governed && data.dueAt && key === "dueDate"))
+          .filter(([key]) => data[key] !== "" && data[key] != null);
         if (!present.length) return null;
         return (
           <section className="record-section" key={title}>
@@ -214,7 +295,10 @@ export function RecordProfile({
         );
       })}
       {(kind === "people" || kind === "organizations") && (
-        <ContactMethodsProfile value={data.contactMethods} />
+        <ContactMethodsProfile
+          restricted={restricted}
+          value={data.contactMethods}
+        />
       )}
       <section className="record-section">
         <h3>{kind === "notes" ? "Note" : "Description / context"}</h3>

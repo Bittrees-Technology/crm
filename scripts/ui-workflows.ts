@@ -59,7 +59,7 @@ export async function checkWorkflows(
     if (kind === "tasks") {
       await dialog
         .getByLabel("Contact", { exact: true })
-        .selectOption({ label: "UX person" });
+        .selectOption({ label: "UX person · UX organization" });
       await dialog
         .getByLabel("Project", { exact: true })
         .selectOption({ label: "UX project" });
@@ -218,8 +218,15 @@ export async function checkWorkflows(
   // Search, saved views, browser navigation, and exports.
   await page.getByRole("button", { name: "People", exact: true }).click();
   await page.getByLabel("Search records").fill("UX person");
-  page.once("dialog", (d) => d.accept("UX saved view"));
-  await page.getByRole("button", { name: "Save view", exact: true }).click();
+  await page
+    .getByRole("button", { name: /^(Save view|Manage views)$/ })
+    .click();
+  await page.getByLabel("View name").fill("UX saved view");
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Save view", exact: true })
+    .click();
+  await expect(page.getByRole("dialog")).not.toBeVisible();
   await page.getByLabel("Search records").fill("no matches");
   await expect(
     page.getByRole("heading", { name: "No matching records" }),
@@ -236,7 +243,10 @@ export async function checkWorkflows(
     page.getByRole("heading", { name: /^People \d+/ }),
   ).toBeVisible();
   const csvDownload = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Export", exact: true }).click();
+  await page.locator(".file-actions summary").click();
+  await page
+    .getByRole("button", { name: "Export filtered CSV", exact: true })
+    .click();
   assert.match((await csvDownload).suggestedFilename(), /\.csv$/);
   await page.getByRole("button", { name: "Reports", exact: true }).click();
   await expect(page.getByText(/12[.,]50/).first()).toBeVisible();
@@ -295,7 +305,9 @@ export async function checkWorkflows(
   }
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   const jsonDownload = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Export all workspace data" }).click();
+  await page
+    .getByRole("button", { name: "Export accessible records (JSON)" })
+    .click();
   const stream = await (await jsonDownload).createReadStream();
   let text = "";
   for await (const chunk of stream!) text += chunk.toString();
@@ -452,6 +464,7 @@ export async function checkWorkflows(
   await dialog.getByRole("button", { name: "Save record" }).click();
   await expect(dialog).not.toBeVisible();
   // CSV validation/import and duplicate preview.
+  await page.locator(".file-actions summary").click();
   await page.getByRole("button", { name: "Import CSV" }).click();
   let importer = page.getByRole("dialog");
   await importer.locator("input[type=file]").setInputFiles({
@@ -467,6 +480,7 @@ export async function checkWorkflows(
     .selectOption("Address");
   await importer.getByRole("button", { name: "Import 1 records" }).click();
   await expect(importer).not.toBeVisible();
+  await page.locator(".file-actions summary").click();
   await page.getByRole("button", { name: "Import CSV" }).click();
   importer = page.getByRole("dialog");
   await importer.locator("input[type=file]").setInputFiles({
@@ -478,6 +492,7 @@ export async function checkWorkflows(
     importer.getByText("All 1 rows already exist.", { exact: true }),
   ).toBeVisible();
   await importer.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.getByRole("button", { name: /^Filters & sort/ }).click();
   await page.getByLabel("Filter records").selectOption("mine");
   await expect(page.getByText("UX imported", { exact: true })).toHaveCount(0);
   await page.getByLabel("Filter records").selectOption("all");
@@ -552,6 +567,7 @@ export async function checkWorkflows(
   assert(archivedRows.every((r: any) => r.archived_at));
   const restore = archivedRows[0];
   await page.goto(origin + "/?view=" + restore.kind);
+  await page.getByRole("button", { name: /^Filters & sort/ }).click();
   await page.getByLabel("Filter records").selectOption("archived");
   await page.getByText(restore.data.name, { exact: true }).click();
   page.once("dialog", (d) => d.accept());

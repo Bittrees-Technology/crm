@@ -1,4 +1,4 @@
-import { calendarDay, matchesFollowup } from "./followups";
+import { calendarDay, dueDay, matchesFollowup } from "./followups";
 import { accessIds, type Db } from "./access";
 import { digestOptionsSchema, type DigestOptions } from "./digest-options";
 import { z } from "zod";
@@ -257,6 +257,7 @@ async function digestRows(
       ].join(" · ");
       rows.push({
         ...r,
+        data: { ...r.data, dueDate: dueDay(r.data, options.timeZone) },
         workspace_id: workspace.id,
         workspace: workspace.name,
         context,

@@ -392,6 +392,7 @@ async function handle(req: NextRequest) {
           user.id,
           z.uuid().parse(body.workspaceId),
           body.view,
+          body.renameFrom,
         ),
       );
     if (path === "me/views" && req.method === "DELETE")

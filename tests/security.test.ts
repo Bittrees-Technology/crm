@@ -2595,6 +2595,31 @@ test("Saved views belong to a user and workspace, including read-only collaborat
   };
   assert.equal((await views(other, w, v))[0].name, "My view");
   assert.deepEqual(await views(owner, w), []);
+  const newView = {
+    ...v,
+    name: "Task queue",
+    page: "tasks",
+    options: { status: "blocked", when: "today" },
+  };
+  await views(other, w, newView);
+  await assert.rejects(
+    () => views(other, w, newView, v.name),
+    /different view name/,
+  );
+  const renamed = await views(
+    other,
+    w,
+    { ...v, search: "stale", name: "Team" },
+    newView.name,
+  );
+  assert.equal(
+    renamed.find((x) => x.name === "Team").options.status,
+    "blocked",
+  );
+  assert.equal(renamed.find((x) => x.name === "Team").search, v.search);
+  assert.equal(renamed.length, 2);
+  await assert.rejects(() => views(owner, w, newView, "Team"), /changed/);
+  await deleteView(other, w, "Team");
   await deleteView(other, w, v.name);
   assert.deepEqual(await views(other, w), []);
   await pool().query(
