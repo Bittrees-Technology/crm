@@ -38,6 +38,7 @@ export async function checkContactAvailability(
     await page
       .getByLabel("Search records", { exact: true })
       .fill("Filter " + kind);
+    await page.getByRole("button", { name: /^Filters & sort/ }).click();
     const filter = page.getByLabel("Contact availability", { exact: true });
     const rows = page.locator(".records-table tbody tr");
     for (const field of [
@@ -69,14 +70,22 @@ export async function checkContactAvailability(
       .getByLabel("Search records", { exact: true })
       .fill("Filter " + kind);
     await filter.selectOption("missing:email");
-    page.once("dialog", (d) => d.accept("Missing email " + kind));
-    await page.getByRole("button", { name: "Save view", exact: true }).click();
+    await page
+      .getByRole("button", { name: /^(Save view|Manage views)$/ })
+      .click();
+    await page.getByLabel("View name").fill("Missing email " + kind);
+    await page
+      .getByRole("dialog")
+      .getByRole("button", { name: "Save view", exact: true })
+      .click();
+    await expect(page.getByRole("dialog")).not.toBeVisible();
     await expect(
       page
         .getByLabel("Saved views")
         .locator("option", { hasText: "Missing email " + kind }),
     ).toHaveCount(1);
     await page.reload();
+    await page.getByRole("button", { name: /^Filters & sort/ }).click();
     await page.getByLabel("Saved views").selectOption("Missing email " + kind);
     await expect(filter).toHaveValue("missing:email");
     await expect(
@@ -110,6 +119,7 @@ export async function checkContactAvailability(
     await expect(rows).toHaveCount(2);
   }
   await page.goto(origin + "/?view=people");
+  await page.getByRole("button", { name: /^Filters & sort/ }).click();
   await page
     .getByLabel("Search records", { exact: true })
     .fill("Contact review fixture");

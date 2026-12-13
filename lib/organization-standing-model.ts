@@ -49,19 +49,26 @@ export const standingUploadSchema = z.strictObject({
     )
     .min(1),
 });
-export function standingFor(record: CrmRecord, records: CrmRecord[]) {
+export function standingFor(
+  record: CrmRecord,
+  records: CrmRecord[] | ReadonlyMap<string, CrmRecord>,
+) {
   const organization =
     record.kind === "organizations"
       ? record
       : record.kind === "people"
-        ? records.find(
-            (r) =>
-              r.id === record.data.organizationId &&
-              r.kind === "organizations" &&
-              !r.archived_at,
-          )
+        ? Array.isArray(records)
+          ? records.find(
+              (r) =>
+                r.id === record.data.organizationId &&
+                r.kind === "organizations" &&
+                !r.archived_at,
+            )
+          : records.get(record.data.organizationId)
         : undefined;
-  return organization?.data.organizationStanding
+  return organization?.kind === "organizations" &&
+    (organization === record || !organization.archived_at) &&
+    organization.data.organizationStanding
     ? { organization, assessment: organization.data.organizationStanding }
     : undefined;
 }

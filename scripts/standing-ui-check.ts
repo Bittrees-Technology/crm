@@ -37,6 +37,7 @@ export async function checkStandingImport(
     rows: [{ name: org.data.name, website: org.data.website, assessment: a }],
   };
   await page.goto(origin + "/?view=organizations");
+  await page.locator(".file-actions summary").click();
   await page
     .getByRole("button", { name: "Review standing file", exact: true })
     .click();
@@ -73,6 +74,7 @@ export async function checkStandingImport(
   );
   assert.equal(saved.data.organizationStanding.tier, "B");
   assert.equal(saved.data.description, org.data.description);
+  await page.getByRole("button", { name: /^Filters & sort/ }).click();
   await page.getByLabel("Standing tier", { exact: true }).selectOption("B");
   await page
     .getByLabel("Sort investor research", { exact: true })
@@ -80,8 +82,15 @@ export async function checkStandingImport(
   await expect(
     page.getByRole("button", { name: new RegExp(org.data.name) }).first(),
   ).toBeVisible();
-  page.once("dialog", (dialog) => dialog.accept("Standing view"));
-  await page.getByRole("button", { name: "Save view", exact: true }).click();
+  await page
+    .getByRole("button", { name: /^(Save view|Manage views)$/ })
+    .click();
+  await page.getByLabel("View name").fill("Standing view");
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Save view", exact: true })
+    .click();
+  await expect(page.getByRole("dialog")).not.toBeVisible();
   await page.getByLabel("Standing tier", { exact: true }).selectOption("all");
   await page
     .getByLabel("Sort investor research", { exact: true })

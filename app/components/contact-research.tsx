@@ -4,7 +4,13 @@ import {
   contactUploadSchema,
   type PublicContact,
 } from "@/lib/contact-research-model";
-export function PublicContacts({ contacts }: { contacts: PublicContact[] }) {
+export function PublicContacts({
+  contacts,
+  restricted,
+}: {
+  contacts: PublicContact[];
+  restricted?: boolean;
+}) {
   if (!contacts.length) return null;
   return (
     <section
@@ -21,13 +27,17 @@ export function PublicContacts({ contacts }: { contacts: PublicContact[] }) {
           <div key={c.kind + c.value}>
             <dt>{c.kind}</dt>
             <dd>
-              <a
-                href={c.kind === "email" ? "mailto:" + c.value : c.value}
-                target={c.kind === "email" ? undefined : "_blank"}
-                rel="noopener noreferrer"
-              >
-                {c.value}
-              </a>
+              {restricted ? (
+                c.value
+              ) : (
+                <a
+                  href={c.kind === "email" ? "mailto:" + c.value : c.value}
+                  target={c.kind === "email" ? undefined : "_blank"}
+                  rel="noopener noreferrer"
+                >
+                  {c.value}
+                </a>
+              )}
               <p className="muted small">{c.evidence}</p>
               <a href={c.sourceURL} target="_blank" rel="noopener noreferrer">
                 Source

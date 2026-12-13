@@ -12,6 +12,7 @@
     "db:migrate": "tsx --env-file=.env.local scripts/migrate.ts",
     "format": "prettier --write app lib scripts tests",
     "smoke": "tsx --env-file=.env.local scripts/smoke.ts",
+    "test:daily-work": "node scripts/daily-work-browser.mjs",
     "test:browser": "tsx --env-file=.env.local scripts/browser-check.ts",
     "test:seo": "node scripts/seo-check.mjs"
   },

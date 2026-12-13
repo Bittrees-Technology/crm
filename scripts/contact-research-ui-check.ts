@@ -47,6 +47,7 @@ export async function checkContactResearch(
     ],
   };
   await page.goto(origin + "/?view=people");
+  await page.locator(".file-actions summary").click();
   await page
     .getByRole("button", { name: "Review contact file", exact: true })
     .click();

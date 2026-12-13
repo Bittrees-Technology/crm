@@ -15,11 +15,16 @@ import { InvestorResearch } from "../components/investor-research";
 import {useSharedSignIn} from "../../shared/sso/useSharedSignIn.jsx";
 import { LoginPanel, EmailSignIn, EthereumSignIn } from "../shared/login/LoginPanel.jsx";
 import { sameImportIdentity } from "@/lib/import-matches";
-import { calendarDay, matchesFollowup } from "@/lib/followups";
+import {ProjectOverview} from "../components/project-overview";
+import {projectIndex,type ProjectSummary} from "@/lib/project-overview";
+import { FilterFields, RecordPicker, ProfileActions, ResultList } from "../components/workspace-tools";
+import { readOnlyTask, taskGroup, statusLabel, outstanding } from "@/lib/work-display";
+import { fits, byDue, defaults, initialLinks, isLive, listOptions, sortRows, visibleText, type ListOptions } from "@/lib/workspace-view";
+import { calendarDay, dueDay, matchesFollowup } from "@/lib/followups";
 import { defaultDigestOptions, type DigestOptions } from "@/lib/digest-options";
 import { ApiError, loadWorkspacePages } from "@/lib/workspace-loader";
 import {
-  useEffect,
+  useEffect, useLayoutEffect, useMemo,
   useRef,
   useState,
   type FormEvent,
@@ -101,6 +106,7 @@ import {
 } from "../components/coordination";
 
 type SavedView = {
+  options?: ListOptions;
   name: string;
   page: Page;
   search: string;
@@ -224,8 +230,18 @@ function Modal({
   wide?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    ref.current?.showModal();
+  useLayoutEffect(() => {
+    const opener = document.activeElement;
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => {
+      dialog.close();
+      requestAnimationFrame(()=>{
+        if(document.querySelector("dialog[open]") && !opener?.closest("dialog[open]"))return;
+        if(opener instanceof HTMLElement && opener.isConnected && opener!==document.body)opener.focus({preventScroll:true});
+        if(document.activeElement===document.body)document.querySelector<HTMLElement>("main h1")?.focus();
+      })
+    };
   }, []);
   return (
     <dialog
@@ -654,12 +670,12 @@ function ConnectionsAndPermissions({
         <div className="button-stack">
           {features?.leads && (
             <a className="button" href="/connect/ai/projects">
-              Local AI
+              Local AI projects
             </a>
           )}
           {features?.ai && (
             <a className="button" href="/connect/ai">
-              AI consent
+              AI record consent
             </a>
           )}
           <a className="button" href="/connect/autonote">
@@ -697,6 +713,20 @@ export default function App() {
   const loadingRequest = useRef<AbortController | null>(null);
   const [loadedCount, setLoadedCount] = useState<number | null>(null);
   const quickOperations = useRef(new Map<string, string>());
+  const [options, setOptions] = useState<ListOptions>(defaults);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [viewDialog, setViewDialog] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [renameFrom, setRenameFrom] = useState<SavedView | null>(null);
+  const [limit, setLimit] = useState(75);
+  const [drill, setDrill] = useState<{ title: string; ids: string[] } | null>(
+    null,
+  );
+  const [expanded, setExpanded] = useState(false);
+  const [reportOwner, setReportOwner] = useState("");
+  const [reportProject, setReportProject] = useState("");
+  const [reportStart, setReportStart] = useState("");
+  const [reportEnd, setReportEnd] = useState("");
   const [savedViews, setSavedViews] = useState<SavedView[]>([]);
   const [followupOptions, setFollowupOptions] =
     useState<DigestOptions>(defaultDigestOptions);
@@ -704,8 +734,9 @@ export default function App() {
   const [page, setPage] = useState<Page>("today"),
     [search, setSearch] = useState(""),
     [filter, setFilter] = useState("all"),
-    [contactAvailability, setContactAvailability] = useState<ContactAvailability>("all"),
-    [board, setBoard] = useState(true),
+    [contactAvailability, setContactAvailability] =
+      useState<ContactAvailability>("all"),
+    [board, setBoard] = useState(false),
     [mobile, setMobile] = useState(false),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
@@ -726,6 +757,7 @@ export default function App() {
       kind: Kind;
       record?: CrmRecord;
       stage?: RecordData["stage"];
+      seed?: Partial<RecordData>;
     } | null>(null),
     [linking, setLinking] = useState(false),
     [importing, setImporting] = useState(false),
@@ -772,6 +804,54 @@ export default function App() {
     [inviteError, setInviteError] = useState("");
   const [inviteToken, setInviteToken] = useState(""),
     [inviteUrl, setInviteUrl] = useState("");
+  const boardKey = "crm-board:" + me?.user.id + ":" + workspace;
+  useEffect(() => {
+    const small = window.matchMedia("(max-width: 720px)");
+    const sync = () => {
+      let preference: string | null = null;
+      try {
+        preference = localStorage.getItem(boardKey);
+      } catch {}
+      setBoard(preference === null ? !small.matches : preference === "board");
+    };
+    sync();
+    small.addEventListener("change", sync);
+    return () => small.removeEventListener("change", sync);
+  }, [boardKey]);
+  function rememberBoard(show: boolean) {
+    setBoard(show);
+    try {
+      localStorage.setItem(boardKey, show ? "board" : "table");
+    } catch {}
+  }
+  function clearList() {
+    setSearch("");
+    setFilter("all");
+    setStandingTier("all");
+    setStandingSort("default");
+    setContactAvailability("all");
+    setOptions(defaults);
+    setLimit(75);
+  }
+  useEffect(() => {
+    setLimit(75);
+  }, [
+    search,
+    filter,
+    options,
+    standingTier,
+    standingSort,
+    contactAvailability,
+  ]);
+  useEffect(() => {
+    setDrill(null);
+    setViewDialog(false);
+    setFilterOpen(false);
+    setExpanded(false);
+    setRenameFrom(null);
+    setNewName("");
+  }, [page, workspace]);
+  const serverViews = useRef(new Set<string>());
   function legacyViews(): SavedView[] {
     try {
       const stored = JSON.parse(
@@ -802,28 +882,61 @@ export default function App() {
     ].slice(-20);
   }
   useEffect(() => {
+    serverViews.current.clear();
     setSavedViews(legacyViews());
   }, [me?.user.id, workspace]);
   async function saveView() {
-    const name = window.prompt("Name this view");
+    const name = newName.trim();
+    const collision = savedViews.find((v) => v.name === name);
+    if (
+      collision &&
+      (renameFrom ||
+        collision.page !== page ||
+        !window.confirm("Replace this saved view?"))
+    ) {
+      setError("Choose a different view name.");
+      return;
+    }
     if (!name?.trim()) return;
-    const view = {
-      name: name.trim().slice(0, 80),
-      page,
-      search,
-      filter,
-      board,
-      contactAvailability,
-      standingTier,
-      standingSort,
-    };
+    const view = renameFrom
+      ? { ...renameFrom, name }
+      : {
+          name,
+          options,
+          page,
+          search,
+          filter,
+          board,
+          contactAvailability,
+          standingTier,
+          standingSort,
+        };
     await action(async () => {
-      const next = demo
-        ? [...savedViews.filter((v) => v.name !== view.name), view].slice(-20)
-        : await api("me/views", "POST", { workspaceId: workspace, view });
+      const localOnly =
+        renameFrom &&
+        legacyViews().some((v) => v.name === renameFrom.name) &&
+        !serverViews.current.has(renameFrom.name);
+      const next: SavedView[] = demo
+        ? [
+            ...savedViews.filter(
+              (v) => v.name !== view.name && v.name !== renameFrom?.name,
+            ),
+            view,
+          ].slice(-20)
+        : await api("me/views", "POST", {
+            workspaceId: workspace,
+            view,
+            renameFrom: localOnly ? undefined : renameFrom?.name,
+          });
+      if (!demo) serverViews.current = new Set(next.map((v) => v.name));
       const legacy = demo
         ? next
-        : legacyViews().filter((v) => v.name !== view.name);
+        : legacyViews().filter(
+            (v) => v.name !== view.name && v.name !== renameFrom?.name,
+          );
+      setViewDialog(false);
+      setRenameFrom(null);
+      setNewName("");
       setSavedViews(demo ? next : combineViews(next, legacy));
       try {
         localStorage.setItem(
@@ -845,7 +958,10 @@ export default function App() {
     let active = true;
     void api("me/views?workspace=" + workspace)
       .then((v) => {
-        if (active) setSavedViews(combineViews(v));
+        if (active) {
+          serverViews.current = new Set(v.map((item: SavedView) => item.name));
+          setSavedViews(combineViews(v));
+        }
       })
       .catch(() => {
         if (active)
@@ -900,8 +1016,7 @@ export default function App() {
         new URLSearchParams(window.location.search).get("view") || "today";
       if (Object.hasOwn(labels, view)) {
         setPage(view as Page);
-        setSearch("");
-        setFilter("all");
+        clearList();
         setMobile(false);
       }
     };
@@ -926,6 +1041,7 @@ export default function App() {
     );
   }
   async function quickUpdate(record: CrmRecord, patch: Partial<RecordData>) {
+    if (record.kind === "tasks" && readOnlyTask(record.data)) return;
     setBusy(true);
     setError("");
     try {
@@ -1023,8 +1139,11 @@ export default function App() {
   }
   useEffect(() => {
     let cancelled = false;
-    setSearch("");
-    setFilter("all");
+    clearList();
+    setReportOwner("");
+    setReportProject("");
+    setReportStart("");
+    setReportEnd("");
     setEditing(null);
     setInviteUrl("");
     setInviteScope(null);
@@ -1049,7 +1168,14 @@ export default function App() {
   }, [workspace, demo]);
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
-  const deferExternalRefresh = !!(busy || editing || importing || linking || creatingWorkspace || reauth);
+  const deferExternalRefresh = !!(
+    busy ||
+    editing ||
+    importing ||
+    linking ||
+    creatingWorkspace ||
+    reauth
+  );
   useEffect(() => {
     if (!workspace || demo || deferExternalRefresh) return;
     let cancelled = false;
@@ -1057,20 +1183,38 @@ export default function App() {
     let lastCheck = 0;
     const controller = new AbortController();
     const check = async () => {
-      if (cancelled || checking || document.visibilityState !== "visible" ||
-          Date.now() - lastCheck < 60_000 || loadingRequest.current) return;
+      if (
+        cancelled ||
+        checking ||
+        document.visibilityState !== "visible" ||
+        Date.now() - lastCheck < 60_000 ||
+        loadingRequest.current
+      )
+        return;
       checking = true;
       lastCheck = Date.now();
       try {
-        const current = await api(`workspaces/${workspace}/revision`, "GET", undefined, controller.signal);
-        if (cancelled || current.revision === snapshotRef.current.revision) return;
+        const current = await api(
+          `workspaces/${workspace}/revision`,
+          "GET",
+          undefined,
+          controller.signal,
+        );
+        if (cancelled || current.revision === snapshotRef.current.revision)
+          return;
         // Use a separate controller so background checks never cancel a foreground save/load.
         const fresh = await loadWorkspacePages<Snapshot>(
-          (path) => api(path, "GET", undefined, controller.signal), workspace,
+          (path) => api(path, "GET", undefined, controller.signal),
+          workspace,
         );
-        if (!cancelled && workspaceRef.current === workspace) setSnapshot(fresh);
+        if (!cancelled && workspaceRef.current === workspace)
+          setSnapshot(fresh);
       } catch (e) {
-        if (!cancelled && e instanceof ApiError && [401, 403, 404].includes(e.status)) {
+        if (
+          !cancelled &&
+          e instanceof ApiError &&
+          [401, 403, 404].includes(e.status)
+        ) {
           setSnapshot({ role: "viewer", records: [], members: [], audit: [] });
           setError(e.message);
         }
@@ -1128,28 +1272,82 @@ export default function App() {
       setBusy(false);
     }
   }
-  const records = snapshot.records.filter((r) => !r.archived_at),
-    canEdit = snapshot.role !== "viewer";
-  const nameOf = (id: string) =>
-    snapshot.records.find((r) => r.id === id)?.data.name || "—";
-  const ownerOf = (id: string) =>
-    snapshot.members.find((m) => m.id === id)?.name || "Unassigned";
-  const reportCurrencies = currencyCodes.filter((c) =>
-    records.some((r) => r.kind === "opportunities" && r.data.currency === c),
+  const records = useMemo(
+    () => snapshot.records.filter((r) => !r.archived_at),
+    [snapshot.records],
   );
-  const due = records
-    .filter(
-      (r) =>
-        (followupOptions.workspaceIds === null ||
-          followupOptions.workspaceIds.includes(workspace)) &&
-        matchesFollowup(r, me?.user.id || "", today(), followupOptions),
-    )
-    .sort((a, b) => a.data.dueDate.localeCompare(b.data.dueDate));
+  const index = useMemo(
+    () => new Map(snapshot.records.map((r) => [r.id, r])),
+    [snapshot.records],
+  );
+  const owners = useMemo(
+    () => new Map(snapshot.members.map((m) => [m.id, m.name])),
+    [snapshot.members],
+  );
+  const names = useMemo(
+    () => new Map(records.map((r) => [r.id, r.data.name])),
+    [records],
+  );
+  const canEdit = snapshot.role !== "viewer";
+  const nameOf = (id: string) => index.get(id)?.data.name || "—";
+  const ownerOf = (id: string) => owners.get(id) || "Unassigned";
+  const zone = followupOptions.timeZone;
+  const day = today();
+  const summaries = useMemo(
+    () => projectIndex(records, day, zone),
+    [records, day, zone],
+  );
+  const lookupStanding = (r: CrmRecord) => standingFor(r, index);
+  const projects = records.filter((r) => r.kind === "projects");
+  const people = records.filter((r) => r.kind === "people");
+  const tasks = records.filter((r) => r.kind === "tasks");
   const activeOpps = records.filter(
-    (r) =>
-      r.kind === "opportunities" && !["Won", "Lost"].includes(r.data.stage),
+    (r) => r.kind === "opportunities" && isLive(r),
   );
-  const contactFilterActive = ["people", "organizations"].includes(page) && contactAvailability !== "all";
+  const inWindow =
+    followupOptions.workspaceIds === null ||
+    followupOptions.workspaceIds.includes(workspace);
+  const due = useMemo(
+    () =>
+      inWindow
+        ? records
+            .filter((r) =>
+              matchesFollowup(r, me?.user.id || "", day, followupOptions),
+            )
+            .sort(byDue(zone))
+        : [],
+    [inWindow, records, me?.user.id, day, followupOptions],
+  );
+  const unfinished = tasks.filter((t) => outstanding(t.data));
+  const waiting = tasks.filter((r) => taskGroup(r.data) === "review");
+  const blocked = tasks.filter((r) => taskGroup(r.data) === "blocked");
+  const reportRows =
+    page !== "reports"
+      ? []
+      : records.filter((r) => {
+          const date = dueDay(r.data, zone);
+          return (
+            (!reportOwner || r.data.ownerId === reportOwner) &&
+            (!reportProject || r.data.projectId === reportProject) &&
+            (!reportStart || date >= reportStart) &&
+            (!reportEnd || (!!date && date <= reportEnd))
+          );
+        });
+  const reportOpps = reportRows.filter((r) => r.kind === "opportunities");
+  const reportCurrencies = currencyCodes.filter((c) =>
+    reportOpps.some((r) => r.data.currency === c),
+  );
+  const reportActive = reportOpps.filter(isLive);
+  const overdue = reportRows
+    .filter(
+      (r) => isLive(r) && dueDay(r.data, zone) && dueDay(r.data, zone) < day,
+    )
+    .sort(byDue(zone));
+  const show = (title: string, rows: CrmRecord[]) =>
+    setDrill({ title, ids: rows.map((r) => r.id) });
+  const open = (record: CrmRecord) => setEditing({ kind: record.kind, record });
+  const contactFilterActive =
+    ["people", "organizations"].includes(page) && contactAvailability !== "all";
   let visible = (
     filter === "archived"
       ? snapshot.records.filter((r) => !!r.archived_at)
@@ -1157,31 +1355,93 @@ export default function App() {
   ).filter(
     (r) =>
       r.kind === page &&
-      JSON.stringify(r.data).toLowerCase().includes(search.toLowerCase()),
+      fits(r, options, day, zone) &&
+      (!search.trim() ||
+        visibleText(r, names, owners).includes(search.trim().toLowerCase())),
   );
   if (contactFilterActive)
-    visible = visible.filter((r) => matchesContactAvailability(r.data, contactAvailability));
-  if (filter === "promising") visible = visible.filter((r) => r.data.investorFit === "Promising fit");
-  if (filter === "verified") visible = visible.filter((r) => r.data.investorVerification === "Fully verified");
-  if (filter === "research") visible = visible.filter((r) => r.data.investorVerification === "Incomplete");
+    visible = visible.filter((r) =>
+      matchesContactAvailability(r.data, contactAvailability),
+    );
+  if (filter === "promising")
+    visible = visible.filter((r) => r.data.investorFit === "Promising fit");
+  if (filter === "verified")
+    visible = visible.filter(
+      (r) => r.data.investorVerification === "Fully verified",
+    );
+  if (filter === "research")
+    visible = visible.filter(
+      (r) => r.data.investorVerification === "Incomplete",
+    );
   if (filter === "mine")
     visible = visible.filter((r) => r.data.ownerId === me?.user.id);
   if (filter === "due")
     visible = visible.filter(
-      (r) =>
-        r.data.dueDate &&
-        r.data.dueDate <= today() &&
-        r.data.status !== "Done" &&
-        !(r.kind === "opportunities" && ["Won", "Lost"].includes(r.data.stage)),
+      (r) => isLive(r) && dueDay(r.data, zone) && dueDay(r.data, zone) <= day,
     );
+  sortRows(visible, options.order, zone);
+  const chips: [string, () => void][] = [];
+  if (search) chips.push([search, () => setSearch("")]);
+  if (filter !== "all")
+    chips.push([
+      (
+        {
+          archived: "Archived",
+          promising: "Promising fit",
+          verified: "Fully verified",
+          research: "Verification incomplete",
+          mine: "Assigned to me",
+          due: "Due through today",
+        } as Record<string, string>
+      )[filter] || filter,
+      () => setFilter("all"),
+    ]);
+  if (contactFilterActive)
+    chips.push([
+      contactAvailability.replace(":", " "),
+      () => setContactAvailability("all"),
+    ]);
+  if (standingTier !== "all")
+    chips.push(["Standing · " + standingTier, () => setStandingTier("all")]);
+  if (standingSort !== "default")
+    chips.push(["Sort · " + standingSort, () => setStandingSort("default")]);
+  for (const key of Object.keys(defaults) as (keyof ListOptions)[]) {
+    const value = options[key];
+    if (!value) continue;
+    const label =
+      key === "owner"
+        ? value === "unassigned"
+          ? "Unassigned"
+          : owners.get(value) || "Unavailable"
+        : key === "project"
+          ? names.get(value) ||
+            (value === "none" ? "No project" : "Unavailable")
+          : statusLabel(value);
+    chips.push([
+      statusLabel(key) + " · " + label,
+      () => setOptions({ ...options, [key]: "" }),
+    ]);
+  }
   if (["people", "organizations"].includes(page)) {
-    if (standingTier !== "all") visible = visible.filter((r) => (standingFor(r, records)?.assessment.tier || "none") === standingTier);
-    if (standingSort !== "default") visible = [...visible].sort((a, b) => {
-      const x = standingFor(a, records)?.assessment, y = standingFor(b, records)?.assessment;
-      return (standingSort === "standing" ? standingOrder(x?.tier) - standingOrder(y?.tier)
-        : standingSort === "confidence" ? (x?.confidence === "Medium" ? 0 : x ? 1 : 2) - (y?.confidence === "Medium" ? 0 : y ? 1 : 2)
-        : standingSort === "queue" ? (x?.reviewQueue || "~").localeCompare(y?.reviewQueue || "~") : 0) || a.data.name.localeCompare(b.data.name);
-    });
+    if (standingTier !== "all")
+      visible = visible.filter(
+        (r) => (lookupStanding(r)?.assessment.tier || "none") === standingTier,
+      );
+    if (standingSort !== "default")
+      visible = [...visible].sort((a, b) => {
+        const x = lookupStanding(a)?.assessment,
+          y = lookupStanding(b)?.assessment;
+        return (
+          (standingSort === "standing"
+            ? standingOrder(x?.tier) - standingOrder(y?.tier)
+            : standingSort === "confidence"
+              ? (x?.confidence === "Medium" ? 0 : x ? 1 : 2) -
+                (y?.confidence === "Medium" ? 0 : y ? 1 : 2)
+              : standingSort === "queue"
+                ? (x?.reviewQueue || "~").localeCompare(y?.reviewQueue || "~")
+                : 0) || a.data.name.localeCompare(b.data.name)
+        );
+      });
   }
   async function save(
     kind: Kind,
@@ -1316,8 +1576,7 @@ export default function App() {
     url.searchParams.set("view", p);
     window.history.pushState(null, "", url);
     setPage(p);
-    setSearch("");
-    setFilter("all");
+    clearList();
     setMobile(false);
     setError("");
   }
@@ -1347,7 +1606,10 @@ export default function App() {
           onClick={closeNavigation}
         />
       )}
-      <aside id="workspace-sidebar" className={"sidebar " + (mobile ? "open" : "")}>
+      <aside
+        id="workspace-sidebar"
+        className={"sidebar " + (mobile ? "open" : "")}
+      >
         <Brand />
         <ProductSwitcher summaryRef={productSummary} />
         <label className="workspace-select">
@@ -1387,23 +1649,32 @@ export default function App() {
           ).map((p) => {
             const Icon = icons[p];
             return (
-              <button
-                key={p}
-                className={page === p ? "nav-item active" : "nav-item"}
-                onClick={() => nav(p)}
-              >
-                <Icon size={18} />
-                <span>{labels[p]}</span>
+              <div key={p} className={p === "tasks" ? "task-nav" : undefined}>
+                <button
+                  aria-current={page === p ? "page" : undefined}
+                  className={page === p ? "nav-item active" : "nav-item"}
+                  onClick={() => nav(p)}
+                >
+                  <Icon size={18} />
+                  <span>{labels[p]}</span>
+                </button>
                 {p === "tasks" && (
-                  <small>
-                    {loadedCount !== null
-                      ? "…"
-                      : records.filter(
-                          (r) => r.kind === "tasks" && r.data.status === "Open",
-                        ).length}
-                  </small>
+                  <button
+                    className="nav-count"
+                    title="Unfinished tasks"
+                    disabled={loadedCount !== null}
+                    aria-label={
+                      "Show " + unfinished.length + " unfinished tasks"
+                    }
+                    onClick={() => {
+                      nav("tasks");
+                      setOptions({ ...defaults, status: "outstanding" });
+                    }}
+                  >
+                    {loadedCount !== null ? "…" : unfinished.length}
+                  </button>
                 )}
-              </button>
+              </div>
             );
           })}
         </nav>
@@ -1619,20 +1890,24 @@ export default function App() {
                   <span className="eyebrow">
                     {new Date()
                       .toLocaleDateString(undefined, {
+                        timeZone: zone,
                         weekday: "long",
                         month: "long",
                         day: "numeric",
                       })
                       .toUpperCase()}
                   </span>
-                  <h1>Today</h1>
+                  <h1 tabIndex={-1}>Today</h1>
                   <p>
                     {followupOptions.assignment === "mine"
                       ? "Assigned to you"
                       : "All accessible work"}{" "}
-                    · {followupOptions.daysAhead}-day look-ahead ·{" "}
-                    {followupOptions.timeZone}. Uses your daily follow-up
-                    settings for this workspace.
+                    · {followupOptions.daysAhead}-day look-ahead · {zone} ·{" "}
+                    {inWindow
+                      ? followupOptions.includeOverdue
+                        ? "Includes overdue"
+                        : "Excludes overdue"
+                      : "Workspace excluded from reminders"}
                   </p>
                 </div>
                 {canEdit && (
@@ -1646,30 +1921,58 @@ export default function App() {
                   </button>
                 )}
               </div>
+              {!records.length && canEdit && (
+                <section className="panel starter">
+                  <h2>Start your workspace</h2>
+                  <button
+                    className="button"
+                    onClick={() => setEditing({ kind: "people" })}
+                  >
+                    Add a person
+                  </button>
+                  {!snapshot.limited && (
+                    <button
+                      className="button"
+                      onClick={() => {
+                        nav("people");
+                        setImporting(true);
+                      }}
+                    >
+                      Import contacts
+                    </button>
+                  )}
+                  <button
+                    className="button"
+                    onClick={() => setEditing({ kind: "projects" })}
+                  >
+                    Create a project
+                  </button>
+                </section>
+              )}
               <div className="metrics">
-                <Metric
-                  label="Active opportunities"
-                  value={String(activeOpps.length)}
-                  detail="Conversations moving forward"
-                  icon={TrendingUp}
-                />
                 <Metric
                   label="Follow-ups"
                   value={String(due.length)}
                   detail={
-                    due.length
-                      ? "Ready for your attention"
-                      : "You’re all caught up"
+                    due.filter((r) => dueDay(r.data, zone) < day).length +
+                    " overdue in this list"
                   }
                   icon={Clock3}
+                  onClick={() => show("Follow-ups", due)}
                 />
                 <Metric
-                  label="People in your network"
-                  value={String(
-                    records.filter((r) => r.kind === "people").length,
-                  )}
-                  detail="Relationships worth keeping close"
-                  icon={Users}
+                  label="Awaiting review"
+                  value={String(waiting.length)}
+                  detail="All visible tasks"
+                  icon={CheckCheck}
+                  onClick={() => show("Awaiting review", waiting)}
+                />
+                <Metric
+                  label="Blocked"
+                  value={String(blocked.length)}
+                  detail="All visible tasks"
+                  icon={ListTodo}
+                  onClick={() => show("Blocked", blocked)}
                 />
               </div>
               <div className="dashboard-grid">
@@ -1678,57 +1981,75 @@ export default function App() {
                     <h2>
                       Follow-ups <span className="count">{due.length}</span>
                     </h2>
-                    <button
-                      data-insights="all-tasks"
-                      className="text-button"
-                      onClick={() => nav("tasks")}
-                    >
-                      All tasks <ArrowRight size={15} />
-                    </button>
+                    {due.length > 0 && (
+                      <button
+                        className="text-button"
+                        onClick={() => setExpanded(!expanded)}
+                      >
+                        {expanded
+                          ? "Show fewer"
+                          : "View all " + due.length + " follow-ups"}
+                      </button>
+                    )}
                   </div>
                   {due.length ? (
                     <div className="task-list">
-                      {due.slice(0, 8).map((r) => (
-                        <div className="task-row" key={r.id}>
-                          <button
-                            type="button"
-                            className="task-open"
-                            onClick={() =>
-                              setEditing({ kind: r.kind, record: r })
-                            }
-                          >
-                            <span className="task-ring" />
-                            <span>
-                              <strong>
-                                {r.kind === "opportunities"
-                                  ? r.data.nextAction
-                                  : r.data.name}
-                              </strong>
-                              <small>
-                                {r.kind === "opportunities"
-                                  ? r.data.name
-                                  : ownerOf(r.data.ownerId)}
-                              </small>
-                            </span>
-                          </button>
-                          {canEdit ? (
-                            <QuickActions
-                              record={r}
-                              disabled={busy}
-                              onChange={(patch) => quickUpdate(r, patch)}
-                            />
-                          ) : (
-                            <span className="due">
-                              {dateLabel(r.data.dueDate)}
-                            </span>
-                          )}
-                        </div>
-                      ))}
+                      {["Overdue", "Due today", "Upcoming"].map((label, i) => {
+                        const items = (expanded ? due : due.slice(0, 8)).filter(
+                          (r) => {
+                            const date = dueDay(r.data, zone);
+                            return (
+                              (date < day ? 0 : date === day ? 1 : 2) === i
+                            );
+                          },
+                        );
+                        return (
+                          items.length > 0 && (
+                            <section key={label}>
+                              <h3 className="queue-label">{label}</h3>
+                              {items.map((r) => (
+                                <div className="task-row" key={r.id}>
+                                  <button
+                                    type="button"
+                                    className="task-open"
+                                    onClick={() => open(r)}
+                                  >
+                                    <span>
+                                      <strong>
+                                        {r.kind === "opportunities"
+                                          ? r.data.nextAction || r.data.name
+                                          : r.data.name}
+                                      </strong>
+                                      <small>
+                                        {r.kind === "opportunities"
+                                          ? "Opportunity · " + r.data.name
+                                          : statusLabel(r.data.status) +
+                                            " · " +
+                                            ownerOf(r.data.ownerId)}{" "}
+                                        · {dateLabel(dueDay(r.data, zone))}
+                                      </small>
+                                    </span>
+                                  </button>
+                                  {canEdit && (
+                                    <QuickActions
+                                      record={r}
+                                      disabled={busy}
+                                      onChange={(patch) =>
+                                        quickUpdate(r, patch)
+                                      }
+                                    />
+                                  )}
+                                </div>
+                              ))}
+                            </section>
+                          )
+                        );
+                      })}
                     </div>
                   ) : (
                     <Empty
-                      title="Room to move forward"
-                      text="Add a task or an opportunity with a next step. Your due follow-ups will appear here."
+                      title="No follow-ups in this window"
+                      text="Check your follow-up settings or schedule a task."
                       action={
                         canEdit
                           ? () => setEditing({ kind: "tasks" })
@@ -1746,15 +2067,20 @@ export default function App() {
                   {stages
                     .filter((s) => !["Won", "Lost"].includes(s))
                     .map((s, i) => {
-                      const count = activeOpps.filter(
+                      const stageRows = activeOpps.filter(
                         (r) => r.data.stage === s,
-                      ).length;
+                      );
+                      const count = stageRows.length;
                       return (
                         <div key={s} className="pulse-row">
                           <div>
                             <span className={"stage-dot s" + i} />
-                            {s}
-                            <strong>{count}</strong>
+                            <button
+                              className="text-button"
+                              onClick={() => show(s, stageRows)}
+                            >
+                              {s} · {count}
+                            </button>
                           </div>
                           <div className="bar-track">
                             <span
@@ -1769,12 +2095,16 @@ export default function App() {
                   <button
                     data-insights="open-opportunities"
                     className="text-button"
-                    onClick={() => nav("opportunities")}
+                    onClick={() => show("Active opportunities", activeOpps)}
                   >
-                    Open opportunities <ArrowRight size={15} />
+                    Open opportunities ({activeOpps.length}){" "}
+                    <ArrowRight size={15} />
                   </button>
                 </section>
               </div>
+              <button className="text-button" onClick={() => nav("people")}>
+                People in your network · {people.length}
+              </button>
               <section className="panel activity-panel">
                 <div className="section-heading">
                   <h2>Recent activity</h2>
@@ -1806,7 +2136,7 @@ export default function App() {
             <>
               <div className="page-heading">
                 <div>
-                  <h1>Reports</h1>
+                  <h1 tabIndex={-1}>Reports</h1>
                   <p>Pipeline, activity, and follow-up summary.</p>
                 </div>
                 <button
@@ -1815,40 +2145,117 @@ export default function App() {
                   onClick={exportData}
                 >
                   <ArrowDownToLine size={17} />
-                  Export workspace
+                  Export accessible workspace (JSON)
                 </button>
               </div>
+              <div className="report-scope">
+                <label>
+                  Report owner
+                  <select
+                    value={reportOwner}
+                    onChange={(e) => setReportOwner(e.target.value)}
+                  >
+                    <option value="">All owners</option>
+                    {snapshot.members.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Report project
+                  <select
+                    value={reportProject}
+                    onChange={(e) => setReportProject(e.target.value)}
+                  >
+                    <option value="">All projects</option>
+                    {projects.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.data.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Due from
+                  <input
+                    type="date"
+                    value={reportStart}
+                    max={reportEnd}
+                    onChange={(e) => setReportStart(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Due through
+                  <input
+                    type="date"
+                    min={reportStart}
+                    value={reportEnd}
+                    onChange={(e) => setReportEnd(e.target.value)}
+                  />
+                </label>
+                <button
+                  className="button"
+                  onClick={() => {
+                    setReportOwner("");
+                    setReportProject("");
+                    setReportStart("");
+                    setReportEnd("");
+                  }}
+                >
+                  Reset scope
+                </button>
+              </div>
+              {reportEnd && reportStart > reportEnd && (
+                <p role="alert">
+                  Choose an end date on or after the start date.
+                </p>
+              )}
+              <p className="small">
+                Visible records · {zone} · Date ranges exclude undated records.
+                Reminder filters do not limit these totals. Workspace exports
+                ignore report filters and exclude private notes.
+              </p>
               <div className="metrics">
                 <Metric
-                  label="Next-step coverage"
-                  value={`${activeOpps.length ? Math.round((activeOpps.filter((r) => r.data.ownerId && r.data.nextAction && r.data.dueDate).length / activeOpps.length) * 100) : 0}%`}
-                  detail="Active opportunities with a clear next step"
-                  icon={CheckCheck}
+                  label="Overdue follow-ups"
+                  value={String(overdue.length)}
+                  detail="Open tasks and active opportunities"
+                  icon={Clock3}
+                  onClick={() => show("Overdue follow-ups", overdue)}
+                />
+                <Metric
+                  label="Active opportunities"
+                  value={String(reportActive.length)}
+                  detail={
+                    overdue.filter((r) => r.kind === "opportunities").length +
+                    " overdue next steps"
+                  }
+                  icon={TrendingUp}
+                  onClick={() => show("Active opportunities", reportActive)}
                 />
                 <Metric
                   label="Won opportunities"
                   value={String(
-                    records.filter(
-                      (r) =>
-                        r.kind === "opportunities" && r.data.stage === "Won",
-                    ).length,
+                    reportOpps.filter((r) => r.data.stage === "Won").length,
                   )}
-                  detail="Completed commercial and partner outcomes"
-                  icon={TrendingUp}
-                />
-                <Metric
-                  label="Overdue follow-ups"
-                  value={String(
-                    due.filter((r) => r.data.dueDate < today()).length,
-                  )}
-                  detail="Open tasks and active opportunities"
-                  icon={Clock3}
+                  detail="Within this report"
+                  icon={CheckCheck}
+                  onClick={() =>
+                    show(
+                      "Won opportunities",
+                      reportOpps.filter((r) => r.data.stage === "Won"),
+                    )
+                  }
                 />
               </div>
               <section className="panel">
                 <div className="section-heading">
                   <h2>Opportunity breakdown</h2>
-                  <span className="small">Amounts grouped by currency</span>
+                  <span className="small">
+                    Separate currencies · Scroll for more columns
+                  </span>
                 </div>
                 <div className="table-wrap">
                   <table>
@@ -1864,7 +2271,7 @@ export default function App() {
                     </thead>
                     <tbody>
                       {stages.map((stage) => {
-                        const rows = records.filter(
+                        const rows = reportOpps.filter(
                           (r) =>
                             r.kind === "opportunities" &&
                             r.data.stage === stage,
@@ -1874,7 +2281,17 @@ export default function App() {
                             <td>
                               <span className="badge">{stage}</span>
                             </td>
-                            <td>{rows.length}</td>
+                            <td>
+                              <button
+                                className="text-button"
+                                aria-label={
+                                  stage + " opportunities · " + rows.length
+                                }
+                                onClick={() => show(stage, rows)}
+                              >
+                                {rows.length}
+                              </button>
+                            </td>
                             {reportCurrencies.map((c) => (
                               <td key={c}>
                                 {money(
@@ -1919,10 +2336,23 @@ export default function App() {
             <>
               <div className="page-heading">
                 <div>
-                  <h1>Settings</h1>
+                  <h1 tabIndex={-1}>Settings</h1>
                   <p>Account, workspace, and team access.</p>
                 </div>
               </div>
+              <nav className="settings-jump" aria-label="Settings sections">
+                {[
+                  ["account", "Account"],
+                  ["workspace", "Workspace"],
+                  ["connections-heading", "Connections"],
+                  ["reminders", "Reminders"],
+                  ["team", "Team access"],
+                ].map(([id, label]) => (
+                  <a href={"#" + id} key={id}>
+                    {label}
+                  </a>
+                ))}
+              </nav>
               {!demo && (
                 <BackupIdentity
                   identities={me.identities}
@@ -1930,7 +2360,7 @@ export default function App() {
                 />
               )}
               <div className="settings-grid">
-                <section className="panel">
+                <section id="account" className="panel">
                   <div className="section-heading">
                     <h2>Your identity</h2>
                     <ShieldCheck size={19} />
@@ -2006,7 +2436,7 @@ export default function App() {
                     </p>
                   </div>
                 </section>
-                <section className="panel">
+                <section id="workspace" className="panel">
                   <div className="section-heading">
                     <h2>Workspace</h2>
                     <FolderOpen size={19} />
@@ -2065,8 +2495,9 @@ export default function App() {
                       onClick={exportData}
                     >
                       <ArrowDownToLine size={17} />
-                      Export all workspace data
+                      Export accessible records (JSON)
                     </button>
+                    <small>Private notes are excluded.</small>
                     <button
                       data-insights="create-another-workspace"
                       className="button"
@@ -2100,7 +2531,7 @@ export default function App() {
                   demo={demo}
                   onLink={() => setLinking(true)}
                 />
-                <section className="panel full-span">
+                <section id="team" className="panel full-span">
                   <div className="section-heading">
                     <h2>
                       Team members{" "}
@@ -2289,15 +2720,10 @@ export default function App() {
             <>
               <div className="page-heading">
                 <div>
-                  <h1>
+                  <h1 tabIndex={-1}>
                     {labels[page]}
                     <span className="heading-count">
-                      {loadedCount !== null
-                        ? "Loading…"
-                        : (filter === "archived"
-                            ? snapshot.records.filter((r) => !!r.archived_at)
-                            : records
-                          ).filter((r) => r.kind === page).length}
+                      {loadedCount !== null ? "Loading…" : visible.length}
                     </span>
                   </h1>
                   <p>
@@ -2343,53 +2769,133 @@ export default function App() {
                     onChange={(e) => setSearch(e.target.value)}
                   />
                 </div>
-                <select
-                  data-insights="filter-records"
-                  aria-label="Filter records"
-                  value={filter}
-                  onChange={(e) => setFilter(e.target.value)}
+                <button
+                  className="button"
+                  aria-expanded={filterOpen}
+                  aria-controls="list-filters"
+                  onClick={() => setFilterOpen(!filterOpen)}
                 >
-                  <option value="all">Active records</option>
-                  <option value="archived">Archived</option>
-                  <option value="mine">Assigned to me</option>
-                  {page === "people" && (
+                  Filters &amp; sort
+                  {chips.length ? " (" + chips.length + ")" : ""}
+                </button>
+                <div
+                  id="list-filters"
+                  className="list-filters"
+                  hidden={!filterOpen}
+                >
+                  <label>
+                    Show records
+                    <select
+                      data-insights="filter-records"
+                      aria-label="Filter records"
+                      value={filter}
+                      onChange={(e) => setFilter(e.target.value)}
+                    >
+                      <option value="all">Active records</option>
+                      <option value="archived">Archived</option>
+                      <option value="mine">Assigned to me</option>
+                      {page === "people" && (
+                        <>
+                          <option value="promising">Promising fit</option>
+                          <option value="verified">Fully verified</option>
+                          <option value="research">
+                            Verification incomplete
+                          </option>
+                        </>
+                      )}
+                      {["tasks", "opportunities"].includes(page) && (
+                        <option value="due">Follow-ups due</option>
+                      )}
+                    </select>
+                  </label>
+                  <FilterFields
+                    page={page}
+                    options={options}
+                    change={setOptions}
+                    members={snapshot.members}
+                    projects={projects}
+                  />
+                  {["people", "organizations"].includes(page) && (
                     <>
-                      <option value="promising">Promising fit</option>
-                      <option value="verified">Fully verified</option>
-                      <option value="research">Verification incomplete</option>
+                      <label>
+                        Contact details
+                        <select
+                          aria-label="Contact availability"
+                          value={contactAvailability}
+                          onChange={(e) =>
+                            setContactAvailability(
+                              normalizeContactAvailability(e.target.value),
+                            )
+                          }
+                        >
+                          <option value="all">Contact info: all</option>
+                          <optgroup label="Has information">
+                            {Object.entries(contactFields).map(
+                              ([field, label]) => (
+                                <option key={field} value={`has:${field}`}>
+                                  Has {label}
+                                </option>
+                              ),
+                            )}
+                          </optgroup>
+                          <optgroup label="Missing information">
+                            {Object.entries(contactFields).map(
+                              ([field, label]) => (
+                                <option key={field} value={`missing:${field}`}>
+                                  {field === "any"
+                                    ? "No contact info"
+                                    : field === "social"
+                                      ? "No social profiles"
+                                      : `Missing ${label}`}
+                                </option>
+                              ),
+                            )}
+                          </optgroup>
+                        </select>
+                      </label>
+                      <label>
+                        Standing
+                        <select
+                          aria-label="Standing tier"
+                          value={standingTier}
+                          onChange={(e) => setStandingTier(e.target.value)}
+                        >
+                          <option value="all">All standing tiers</option>
+                          <option value="A">
+                            A · Leading / high visibility
+                          </option>
+                          <option value="B">
+                            B · Established / institutional
+                          </option>
+                          <option value="C">
+                            C · Active / developing evidence
+                          </option>
+                          <option value="P">P · Separate platform route</option>
+                          <option value="U">U · Insufficient evidence</option>
+                          <option value="none">Not assessed</option>
+                        </select>
+                      </label>
+                      <label>
+                        Sort by
+                        <select
+                          aria-label="Sort investor research"
+                          value={standingSort}
+                          onChange={(e) => setStandingSort(e.target.value)}
+                        >
+                          <option value="default">Default order</option>
+                          <option value="standing">
+                            Organization standing
+                          </option>
+                          <option value="confidence">
+                            Evidence confidence
+                          </option>
+                          <option value="queue">Review queue</option>
+                          <option value="name">Name</option>
+                        </select>
+                      </label>
                     </>
                   )}
-                  {["tasks", "opportunities"].includes(page) && (
-                    <option value="due">Follow-ups due</option>
-                  )}
-                </select>
-                {["people", "organizations"].includes(page) && <>
-                  <select
-                    aria-label="Contact availability"
-                    value={contactAvailability}
-                    onChange={(e) => setContactAvailability(normalizeContactAvailability(e.target.value))}
-                  >
-                    <option value="all">Contact info: all</option>
-                    <optgroup label="Has information">
-                      {Object.entries(contactFields).map(([field, label]) => (
-                        <option key={field} value={`has:${field}`}>Has {label}</option>
-                      ))}
-                    </optgroup>
-                    <optgroup label="Missing information">
-                      {Object.entries(contactFields).map(([field, label]) => (
-                        <option key={field} value={`missing:${field}`}>
-                          {field === "any" ? "No contact info" : field === "social" ? "No social profiles" : `Missing ${label}`}
-                        </option>
-                      ))}
-                    </optgroup>
-                  </select>
-                  <select aria-label="Standing tier" value={standingTier} onChange={(e) => setStandingTier(e.target.value)}>
-                    <option value="all">All standing tiers</option><option value="A">A · Leading / high visibility</option><option value="B">B · Established / institutional</option><option value="C">C · Active / developing evidence</option><option value="P">P · Separate platform route</option><option value="U">U · Insufficient evidence</option><option value="none">Not assessed</option>
-                  </select>
-                  <select aria-label="Sort investor research" value={standingSort} onChange={(e) => setStandingSort(e.target.value)}>
-                    <option value="default">Default order</option><option value="standing">Organization standing</option><option value="confidence">Evidence confidence</option><option value="queue">Review queue</option><option value="name">Name</option>
-                  </select>
-                </>}
+                </div>
                 {savedViews.some((v) => v.page === page) && (
                   <select
                     data-insights="saved-views"
@@ -2402,10 +2908,14 @@ export default function App() {
                       if (v) {
                         setSearch(v.search);
                         setFilter(v.filter);
-                        setContactAvailability(normalizeContactAvailability(v.contactAvailability));
+                        setContactAvailability(
+                          normalizeContactAvailability(v.contactAvailability),
+                        );
                         setStandingTier(v.standingTier || "all");
                         setStandingSort(v.standingSort || "default");
-                        setBoard(v.board);
+                        const parsed = listOptions.safeParse(v.options);
+                        setOptions(parsed.success ? parsed.data : defaults);
+                        if (page === "opportunities") rememberBoard(v.board);
                       }
                     }}
                   >
@@ -2422,103 +2932,191 @@ export default function App() {
                 <button
                   data-insights="save-view"
                   className="button subtle"
-                  onClick={saveView}
+                  onClick={() => {
+                    setNewName("");
+                    setRenameFrom(null);
+                    setViewDialog(true);
+                  }}
                 >
-                  Save view
+                  {savedViews.some((v) => v.page === page)
+                    ? "Manage views"
+                    : "Save view"}
                 </button>
-                {savedViews.length > 0 && !demo && (
-                  <button
-                    className="button subtle"
-                    onClick={() => {
-                      const name = window.prompt(
-                        "Name of saved view to delete",
-                      );
-                      if (name)
-                        void action(async () => {
-                          await api("me/views", "DELETE", {
-                            workspaceId: workspace,
-                            name,
-                          });
-                          const legacy = legacyViews().filter(
-                            (v) => v.name !== name,
-                          );
-                          try {
-                            localStorage.setItem(
-                              `crm-views:${me?.user.id}:${workspace}`,
-                              JSON.stringify(legacy),
-                            );
-                          } catch {}
-                          setSavedViews(
-                            combineViews(
-                              await api("me/views?workspace=" + workspace),
-                              legacy,
-                            ),
-                          );
-                          notify("Saved view deleted.");
-                        });
-                    }}
-                  >
-                    Delete saved view
-                  </button>
-                )}
                 <div className="toolbar-spacer" />
                 {page === "opportunities" && (
                   <div className="toggle">
                     <button
                       title="Board view"
                       className={board ? "selected" : ""}
-                      onClick={() => setBoard(true)}
+                      aria-pressed={board}
+                      onClick={() => rememberBoard(true)}
                     >
                       <LayoutGrid size={17} />
                     </button>
                     <button
                       title="Table view"
                       className={!board ? "selected" : ""}
-                      onClick={() => setBoard(false)}
+                      aria-pressed={!board}
+                      onClick={() => rememberBoard(false)}
                     >
                       <List size={17} />
                     </button>
                   </div>
                 )}
-                {["people", "organizations"].includes(page) &&
-                  canEdit &&
-                  !snapshot.limited && (
-                    <button
-                      data-insights="import-csv"
-                      className="button subtle"
-                      onClick={() => setImporting(true)}
-                    >
-                      Import CSV
-                    </button>
-                  )}
-                {page === "people" && snapshot.role === "owner" && !demo && <button className="button subtle" onClick={() => setContactImport(true)}>Review contact file</button>}
-                {page === "organizations" && snapshot.role === "owner" && !demo && <button className="button subtle" onClick={() => setStandingImport(true)}>Review standing file</button>}
-                <button
-                  className="button subtle"
-                  title="Export this view as CSV"
-                  onClick={() =>
-                    download(
-                      Papa.unparse(
-                        visible.map((r) => { const a = standingFor(r, records)?.assessment; return { id: r.id, ...r.data, contactMethods: r.data.contactMethods ? JSON.stringify(r.data.contactMethods) : "", publicContacts: r.data.publicContacts ? JSON.stringify(r.data.publicContacts) : "", organizationStanding: a ? JSON.stringify(a) : "", standingTier: a?.tier || "", standingConfidence: a?.confidence || "", standingReviewQueue: a?.reviewQueue || "" }; }),
-                        { escapeFormulae: true },
-                      ),
-                      `bittrees-${page}.csv`,
-                      "text/csv",
+                <details
+                  className="file-actions"
+                  key={page}
+                  onBlur={(e) => {
+                    if (
+                      e.relatedTarget &&
+                      !e.currentTarget.contains(e.relatedTarget)
                     )
-                  }
+                      e.currentTarget.open = false;
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.currentTarget.open = false;
+                      e.currentTarget.querySelector("summary")?.focus();
+                    }
+                  }}
                 >
-                  <ArrowDownToLine size={17} />
-                  <span className="hide-mobile">Export</span>
-                </button>
+                  <summary className="button subtle">More</summary>
+                  <div
+                    onClick={(e) =>
+                      e.currentTarget
+                        .closest("details")
+                        ?.removeAttribute("open")
+                    }
+                  >
+                    {["people", "organizations"].includes(page) &&
+                      canEdit &&
+                      !snapshot.limited && (
+                        <button
+                          data-insights="import-csv"
+                          className="button subtle"
+                          onClick={() => setImporting(true)}
+                        >
+                          Import CSV
+                        </button>
+                      )}
+                    {page === "people" &&
+                      snapshot.role === "owner" &&
+                      !demo && (
+                        <button
+                          className="button subtle"
+                          onClick={() => setContactImport(true)}
+                        >
+                          Review contact file
+                        </button>
+                      )}
+                    {page === "organizations" &&
+                      snapshot.role === "owner" &&
+                      !demo && (
+                        <button
+                          className="button subtle"
+                          onClick={() => setStandingImport(true)}
+                        >
+                          Review standing file
+                        </button>
+                      )}
+                    <button
+                      className="button subtle"
+                      title="Export this view as CSV"
+                      onClick={() =>
+                        download(
+                          Papa.unparse(
+                            visible.map((r) => {
+                              const a = lookupStanding(r)?.assessment;
+                              return {
+                                id: r.id,
+                                ...r.data,
+                                contactMethods: r.data.contactMethods
+                                  ? JSON.stringify(r.data.contactMethods)
+                                  : "",
+                                publicContacts: r.data.publicContacts
+                                  ? JSON.stringify(r.data.publicContacts)
+                                  : "",
+                                organizationStanding: a
+                                  ? JSON.stringify(a)
+                                  : "",
+                                standingTier: a?.tier || "",
+                                standingConfidence: a?.confidence || "",
+                                standingReviewQueue: a?.reviewQueue || "",
+                              };
+                            }),
+                            { escapeFormulae: true },
+                          ),
+                          `bittrees-${page}.csv`,
+                          "text/csv",
+                        )
+                      }
+                    >
+                      <ArrowDownToLine size={17} />
+                      Export filtered CSV
+                    </button>
+                    <small>All matching rows. Private notes excluded.</small>
+                  </div>
+                </details>
               </div>
-              {contactFilterActive && loadedCount === null && (
-                <p className="muted small" role="status">
-                  {visible.length.toLocaleString()} matching {visible.length === 1 ? "record" : "records"}
+              {chips.length > 0 && (
+                <p className="small" role="status">
+                  {visible.length} matching{" "}
+                  {visible.length === 1 ? "record" : "records"}
                 </p>
               )}
-              {contactImport && page === "people" && snapshot.role === "owner" && !demo && <ContactResearchImport key={workspace} workspace={workspace} api={api} onClose={() => setContactImport(false)} onSaved={async (message) => { await refresh(); setContactImport(false); notify(message); }} />}
-              {standingImport && page === "organizations" && snapshot.role === "owner" && !demo && <StandingImport key={workspace} workspace={workspace} api={api} onClose={() => setStandingImport(false)} onSaved={async (message) => { await refresh(); setStandingImport(false); notify(message); }} />}
-              {page === "opportunities" && board && filter !== "archived" ? (
+              {chips.length > 0 && (
+                <div className="chips">
+                  {chips.map(([title, remove], i) => (
+                    <button
+                      type="button"
+                      key={i}
+                      onClick={remove}
+                      aria-label={"Remove " + title}
+                    >
+                      {title} ×
+                    </button>
+                  ))}
+                  <button className="text-button" onClick={clearList}>
+                    Clear all
+                  </button>
+                </div>
+              )}
+              {contactImport &&
+                page === "people" &&
+                snapshot.role === "owner" &&
+                !demo && (
+                  <ContactResearchImport
+                    key={workspace}
+                    workspace={workspace}
+                    api={api}
+                    onClose={() => setContactImport(false)}
+                    onSaved={async (message) => {
+                      await refresh();
+                      setContactImport(false);
+                      notify(message);
+                    }}
+                  />
+                )}
+              {standingImport &&
+                page === "organizations" &&
+                snapshot.role === "owner" &&
+                !demo && (
+                  <StandingImport
+                    key={workspace}
+                    workspace={workspace}
+                    api={api}
+                    onClose={() => setStandingImport(false)}
+                    onSaved={async (message) => {
+                      await refresh();
+                      setStandingImport(false);
+                      notify(message);
+                    }}
+                  />
+                )}
+              {page === "opportunities" &&
+              board &&
+              filter !== "archived" &&
+              (visible.length > 0 || !chips.length) ? (
                 <div className="board">
                   {stages.map((stage, i) => {
                     const rows = visible.filter((r) => r.data.stage === stage);
@@ -2559,15 +3157,15 @@ export default function App() {
                               <div className="card-footer">
                                 <span
                                   className={
-                                    r.data.dueDate &&
-                                    r.data.dueDate < today() &&
-                                    !["Won", "Lost"].includes(r.data.stage)
+                                    dueDay(r.data, zone) < day &&
+                                    dueDay(r.data, zone) &&
+                                    isLive(r)
                                       ? "due overdue"
                                       : "due"
                                   }
                                 >
                                   <Clock3 size={12} />
-                                  {dateLabel(r.data.dueDate)}
+                                  {dateLabel(dueDay(r.data, zone))}
                                 </span>
                                 <span
                                   title={ownerOf(r.data.ownerId)}
@@ -2627,12 +3225,16 @@ export default function App() {
                                 ? "Context"
                                 : page === "opportunities"
                                   ? "Stage"
-                                  : "Type"}
+                                  : page === "projects"
+                                    ? "Task progress"
+                                    : "Type"}
                         </th>
                         <th scope="col" role="columnheader">
                           {page === "people"
                             ? "Organization"
-                            : "Related project"}
+                            : page === "projects"
+                              ? "Next due"
+                              : "Related project"}
                         </th>
                         <th scope="col" role="columnheader">
                           Owner
@@ -2640,7 +3242,9 @@ export default function App() {
                         <th scope="col" role="columnheader">
                           {["tasks", "opportunities"].includes(page)
                             ? "Due date"
-                            : "Updated"}
+                            : page === "projects"
+                              ? "Last activity"
+                              : "Updated"}
                         </th>
                         <th scope="col" role="columnheader">
                           <span className="sr-only">Actions</span>
@@ -2648,7 +3252,7 @@ export default function App() {
                       </tr>
                     </thead>
                     <tbody role="rowgroup">
-                      {visible.map((r) => (
+                      {visible.slice(0, limit).map((r) => (
                         <tr role="row" key={r.id}>
                           <td
                             role="cell"
@@ -2666,14 +3270,42 @@ export default function App() {
                               </span>
                               <span>
                                 <strong>{r.data.name}</strong>
-                                {r.kind === "people" && r.data.investorFit && (
-                                  <small>
-                                    {r.data.investorFit} ·{" "}
-                                    {r.data.investorVerification ||
-                                      "Incomplete"}
+                                {r.data.communication === "Do not contact" && (
+                                  <small className="restriction">
+                                    Do not contact
                                   </small>
                                 )}
-                                {standingFor(r, records) && <small>{r.kind === "people" ? "Organization standing" : "Standing"}: {standingFor(r, records)!.assessment.tier} · {standingFor(r, records)!.assessment.confidence} confidence · provisional</small>}
+                                {page === "opportunities" && (
+                                  <small>
+                                    {[
+                                      names.get(r.data.organizationId),
+                                      money(r.data.value, r.data.currency),
+                                      r.data.nextAction,
+                                    ]
+                                      .filter(Boolean)
+                                      .join(" · ")}
+                                  </small>
+                                )}
+                                {r.kind === "people" &&
+                                  (r.data.investorFit ||
+                                    r.data.investorVerification) && (
+                                    <small>
+                                      {r.data.investorFit || "Fit not assessed"}{" "}
+                                      ·{" "}
+                                      {r.data.investorVerification ||
+                                        "Incomplete"}
+                                    </small>
+                                  )}
+                                {lookupStanding(r) && (
+                                  <small>
+                                    {r.kind === "people"
+                                      ? "Organization standing"
+                                      : "Standing"}
+                                    : {lookupStanding(r)!.assessment.tier} ·{" "}
+                                    {lookupStanding(r)!.assessment.confidence}{" "}
+                                    confidence · provisional
+                                  </small>
+                                )}
                                 {r.data.title && <small>{r.data.title}</small>}
                               </span>
                             </button>
@@ -2689,40 +3321,81 @@ export default function App() {
                                     ? "Contact"
                                     : page === "notes"
                                       ? "Context"
-                                      : "Type"
+                                      : page === "projects"
+                                        ? "Task progress"
+                                        : "Type"
                             }
                           >
-                            {page === "tasks" ? (
+                            {page === "projects" ? (
+                              (() => {
+                                const summary = summaries.get(r.id);
+                                if (!summary) return "Archived";
+                                return (
+                                  <div className="project-links">
+                                    {(
+                                      [
+                                        ["Unfinished", summary.pending],
+                                        ["Overdue", summary.overdue],
+                                        ["Review", summary.review],
+                                        ["Done", summary.done],
+                                      ] as const
+                                    ).map(([label, rows]) => (
+                                      <button
+                                        type="button"
+                                        className="text-button"
+                                        key={label}
+                                        onClick={() =>
+                                          show(
+                                            r.data.name + " · " + label,
+                                            rows,
+                                          )
+                                        }
+                                      >
+                                        {rows.length} {label}
+                                      </button>
+                                    ))}
+                                  </div>
+                                );
+                              })()
+                            ) : page === "tasks" ? (
                               <span
                                 className={
                                   "badge " +
-                                  (r.data.status === "Done" ? "success" : "")
+                                  (taskGroup(r.data) === "done"
+                                    ? "success"
+                                    : "")
                                 }
                               >
-                                {r.data.status}
+                                {statusLabel(r.data.status)}
+                                {r.data.priority && " · " + r.data.priority}
                               </span>
                             ) : page === "opportunities" ? (
                               <span className="badge">{r.data.stage}</span>
                             ) : page === "people" ? (
                               <div className="record-contact">
                                 {r.data.email ? (
-                                  <a href={`mailto:${r.data.email}`}>
-                                    {r.data.email}
-                                  </a>
+                                  r.data.communication === "Do not contact" ? (
+                                    <span>{r.data.email}</span>
+                                  ) : (
+                                    <a href={`mailto:${r.data.email}`}>
+                                      {r.data.email}
+                                    </a>
+                                  )
                                 ) : (
                                   <span className="muted">
                                     Email not provided
                                   </span>
                                 )}
-                                {r.data.website && (
-                                  <a
-                                    href={r.data.website}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                  >
-                                    View public profile
-                                  </a>
-                                )}
+                                {r.data.website &&
+                                  r.data.communication !== "Do not contact" && (
+                                    <a
+                                      href={r.data.website}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                    >
+                                      View public profile
+                                    </a>
+                                  )}
                               </div>
                             ) : page === "notes" ? (
                               <span className="truncate">
@@ -2737,17 +3410,35 @@ export default function App() {
                             data-label={
                               page === "people"
                                 ? "Organization"
-                                : "Related project"
+                                : page === "projects"
+                                  ? "Next due"
+                                  : "Related project"
                             }
                           >
                             {(() => {
-                              const linked = records.find(
-                                (item) =>
-                                  item.id ===
-                                  (page === "people"
-                                    ? r.data.organizationId
-                                    : r.data.projectId),
+                              if (page === "projects") {
+                                const next = summaries.get(r.id)?.next;
+                                return next ? (
+                                  <button
+                                    type="button"
+                                    className="text-button"
+                                    onClick={() => open(next)}
+                                    title={next.data.name}
+                                  >
+                                    {dateLabel(dueDay(next.data, zone))}
+                                  </button>
+                                ) : (
+                                  "—"
+                                );
+                              }
+                              const related = index.get(
+                                page === "people"
+                                  ? r.data.organizationId
+                                  : r.data.projectId,
                               );
+                              const linked = related?.archived_at
+                                ? undefined
+                                : related;
                               return linked ? (
                                 <button
                                   type="button"
@@ -2783,27 +3474,31 @@ export default function App() {
                             data-label={
                               ["tasks", "opportunities"].includes(page)
                                 ? "Due date"
-                                : "Updated"
+                                : page === "projects"
+                                  ? "Last activity"
+                                  : "Updated"
                             }
                           >
                             {["tasks", "opportunities"].includes(page) ? (
                               <span
                                 className={
-                                  r.data.dueDate < today() &&
-                                  r.data.dueDate &&
-                                  r.data.status !== "Done" &&
-                                  !["Won", "Lost"].includes(r.data.stage)
+                                  dueDay(r.data, zone) < day &&
+                                  dueDay(r.data, zone) &&
+                                  isLive(r)
                                     ? "due overdue"
                                     : "due"
                                 }
                               >
-                                {dateLabel(r.data.dueDate)}
+                                {dateLabel(dueDay(r.data, zone))}
                               </span>
                             ) : (
-                              new Date(r.updated_at).toLocaleDateString(
-                                undefined,
-                                { month: "short", day: "numeric" },
-                              )
+                              new Date(
+                                summaries.get(r.id)?.activity[0]?.updated_at ||
+                                  r.updated_at,
+                              ).toLocaleDateString(undefined, {
+                                month: "short",
+                                day: "numeric",
+                              })
                             )}
                           </td>
                           <td
@@ -2833,26 +3528,40 @@ export default function App() {
                       ))}
                     </tbody>
                   </table>
+                  {visible.length > limit && (
+                    <button
+                      className="button show-more"
+                      onClick={() => setLimit(limit + 75)}
+                    >
+                      Show more · {limit} of {visible.length}
+                    </button>
+                  )}
                 </section>
               ) : (
                 <section className="panel">
                   <Empty
                     title={
-                      search || filter !== "all" || contactFilterActive
+                      chips.length
                         ? "No matching records"
                         : `A fresh start for ${labels[page].toLowerCase()}`
                     }
                     text={
-                      search || filter !== "all" || contactFilterActive
-                        ? "Try another search or change your filter."
-                        : "No records yet. Add a record to get started."
+                      chips.length
+                        ? "Try another search or clear the filters."
+                        : canEdit
+                          ? "No records yet. Add a record to get started."
+                          : "No visible records yet."
                     }
                     action={
-                      canEdit
-                        ? () => setEditing({ kind: page as Kind })
-                        : undefined
+                      chips.length
+                        ? clearList
+                        : canEdit
+                          ? () => setEditing({ kind: page as Kind })
+                          : undefined
                     }
-                    label={contactFilterActive ? "Add record" : "Add your first record"}
+                    label={
+                      chips.length ? "Clear filters" : "Add your first record"
+                    }
                   />
                 </section>
               )}
@@ -2871,6 +3580,125 @@ export default function App() {
           </a>
         </footer>
       </div>
+      {viewDialog && (
+        <Modal
+          title="Saved views"
+          onClose={() => {
+            setViewDialog(false);
+            setError("");
+          }}
+        >
+          <div className="panel-pad view-manager">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void saveView();
+              }}
+            >
+              <label>
+                {renameFrom
+                  ? "Rename " + renameFrom.name
+                  : "Save current filters as"}
+                <input
+                  required
+                  maxLength={80}
+                  aria-label="View name"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                />
+              </label>
+              <button
+                className="button primary"
+                disabled={busy || !newName.trim()}
+              >
+                {renameFrom ? "Save new name" : "Save view"}
+              </button>
+              {renameFrom && (
+                <button
+                  type="button"
+                  className="button"
+                  onClick={() => {
+                    setRenameFrom(null);
+                    setNewName("");
+                  }}
+                >
+                  Cancel rename
+                </button>
+              )}
+            </form>
+            {error && (
+              <p role="alert" className="error">
+                {error}
+              </p>
+            )}
+            {savedViews
+              .filter((v) => v.page === page)
+              .map((v) => (
+                <div key={v.name} className="profile-actions">
+                  <strong>{v.name}</strong>
+                  <button
+                    className="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setNewName(v.name);
+                      setRenameFrom(v);
+                    }}
+                  >
+                    Rename
+                  </button>
+                  <button
+                    className="button danger"
+                    disabled={busy}
+                    onClick={() => {
+                      if (!window.confirm("Delete view “" + v.name + "”?"))
+                        return;
+                      void action(async () => {
+                        if (!demo)
+                          await api("me/views", "DELETE", {
+                            workspaceId: workspace,
+                            name: v.name,
+                          });
+                        const legacy = legacyViews().filter(
+                          (item) => item.name !== v.name,
+                        );
+                        try {
+                          localStorage.setItem(
+                            `crm-views:${me.user.id}:${workspace}`,
+                            JSON.stringify(legacy),
+                          );
+                        } catch {}
+                        setSavedViews((views) =>
+                          views.filter((item) => item.name !== v.name),
+                        );
+                        setRenameFrom(null);
+                        setNewName("");
+                      });
+                    }}
+                  >
+                    Delete
+                  </button>
+                </div>
+              ))}
+          </div>
+        </Modal>
+      )}
+      {drill && (
+        <Modal
+          title={
+            drill.title + " · " + drill.ids.filter((id) => names.has(id)).length
+          }
+          onClose={() => setDrill(null)}
+        >
+          <ResultList
+            rows={drill.ids.flatMap((id) => {
+              const r = index.get(id);
+              return r && !r.archived_at ? [r] : [];
+            })}
+            open={open}
+            zone={zone}
+          />
+        </Modal>
+      )}
       {editing && (
         <RecordEditor
           key={editing.record?.id || editing.kind}
@@ -2878,12 +3706,35 @@ export default function App() {
           demo={demo}
           kind={editing.kind}
           initialStage={editing.stage}
+          summary={
+            editing.record ? summaries.get(editing.record.id) : undefined
+          }
+          zone={zone}
+          limited={!!snapshot.limited}
+          seed={editing.seed}
+          onCreate={
+            canEdit &&
+            editing.record &&
+            !editing.record.archived_at &&
+            ["organizations", "people", "opportunities", "projects"].includes(
+              editing.kind,
+            )
+              ? (kind) =>
+                  setEditing({ kind, seed: initialLinks(editing.record!) })
+              : undefined
+          }
           record={editing.record}
           records={snapshot.records}
           members={snapshot.members}
           userId={me.user.id}
           savedTypes={me.opportunityTypes || []}
-          canEdit={canEdit}
+          canEdit={
+            canEdit &&
+            !(
+              editing.record?.kind === "tasks" &&
+              readOnlyTask(editing.record.data)
+            )
+          }
           busy={busy}
           error={error}
           onClose={() => {
@@ -3035,21 +3886,23 @@ function Metric({
   value,
   detail,
   icon: Icon,
+  onClick,
 }: {
+  onClick: () => void;
   label: string;
   value: string;
   detail: string;
   icon: typeof Users;
 }) {
   return (
-    <section className="metric">
+    <button className="metric" onClick={onClick}>
       <div>
         <span>{label}</span>
         <Icon size={18} />
       </div>
       <strong>{value}</strong>
       <small>{detail}</small>
-    </section>
+    </button>
   );
 }
 function Empty({
@@ -3086,6 +3939,11 @@ function RecordEditor({
   demo,
   kind,
   initialStage,
+  seed,
+  onCreate,
+  summary,
+  limited,
+  zone,
   record,
   records,
   members,
@@ -3103,7 +3961,12 @@ function RecordEditor({
   workspace: string;
   demo: boolean;
   kind: Kind;
+  summary?: ProjectSummary;
+  limited: boolean;
+  zone: string;
   initialStage?: RecordData["stage"];
+  seed?: Partial<RecordData>;
+  onCreate?: (kind: "notes" | "tasks") => void;
   record?: CrmRecord;
   records: CrmRecord[];
   members: Member[];
@@ -3129,6 +3992,7 @@ function RecordEditor({
         name: "New record",
         ownerId: userId,
         stage: initialStage || "Introduction",
+        ...seed,
       }),
       name: "",
     },
@@ -3248,22 +4112,32 @@ function RecordEditor({
       </select>
     </label>
   );
-  const ref = (key: keyof RecordData, label: string, k: Kind) =>
-    select(
-      key,
-      label,
-      records
-        .filter((r) => r.kind === k && r.id !== record?.id)
-        .map((r) => ({
-          value: r.id,
-          label: r.data.name + (r.archived_at ? " (archived)" : ""),
-        })),
-    );
+  const lookup = useMemo(
+    () => new Map(records.map((r) => [r.id, r.data.name])),
+    [records],
+  );
+  const ref = (key: keyof RecordData, label: string, k: Kind) => (
+    <RecordPicker
+      rows={records.filter(
+        (r) =>
+          r.kind === k &&
+          r.id !== record?.id &&
+          (!r.archived_at || r.id === data[key]),
+      )}
+      value={String(data[key] || "")}
+      label={label}
+      change={(value) => update(key, value)}
+      organization={(id) => lookup.get(id)}
+    />
+  );
   return (
     <Modal
       title={
         record
-          ? record.data.name
+          ? record.data.name +
+            (record.data.communication === "Do not contact"
+              ? " · Do not contact"
+              : "")
           : `New ${kind === "people" ? "person" : kind === "opportunities" ? "opportunity" : kind.slice(0, -1)}`
       }
       onClose={closeEditor}
@@ -3336,7 +4210,22 @@ function RecordEditor({
                   </button>
                 )}
               </div>
+              <ProfileActions
+                record={record}
+                workspace={workspace}
+                create={onCreate}
+              />
+              {summary && onOpen && (
+                <ProjectOverview
+                  summary={summary}
+                  members={members}
+                  limited={limited}
+                  zone={zone}
+                  open={onOpen}
+                />
+              )}
               <RecordProfile
+                zone={zone}
                 record={record}
                 records={records}
                 members={members}
@@ -3554,7 +4443,9 @@ function RecordEditor({
               {(kind === "people" || kind === "organizations") && (
                 <ContactMethodsEditor
                   value={data.contactMethods}
-                  onChange={(contactMethods) => setData((current) => ({ ...current, contactMethods }))}
+                  onChange={(contactMethods) =>
+                    setData((current) => ({ ...current, contactMethods }))
+                  }
                 />
               )}
               {kind !== "projects" && (
